@@ -1,0 +1,20 @@
+services:
+  patchml-ingestion:
+    image: ktub1999/patchml-ingestion:latest
+    container_name: patchml-ingestion
+    ports:
+      - "8000:8000"
+    volumes:
+      # Map ./data on the host (or your NAS mount point) into the container.
+      # To use a NAS, replace ./data with the NAS mount path, e.g. /mnt/nas/patchml
+      - ./data:/data
+    environment:
+      - UPLOAD_DIR=/data/uploads
+      - OUTPUT_DIR=/data/processed
+      - MAX_FILE_MB=500
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3

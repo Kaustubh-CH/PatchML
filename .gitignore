@@ -1,0 +1,23 @@
+# Data directories — uploads and processed HDF5 files (not source-controlled)
+data/uploads/
+data/processed/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Claude harness
+.claude/
