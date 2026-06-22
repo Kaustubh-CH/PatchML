@@ -213,15 +213,61 @@ async def staging_commit(h5_filename: str, body: dict = Body(...)):
     keep = body.get("keep_sweeps")
     if not isinstance(keep, list) or not keep:
         raise HTTPException(status_code=422, detail="Body must include non-empty 'keep_sweeps' list.")
+    output_filename = body.get("output_filename")
+    subdirectory = body.get("subdirectory")
+    metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
     src = STAGING_DIR / h5_filename
     try:
-        committed = commit_staged_hdf5(src, OUTPUT_DIR, keep)
+        committed = commit_staged_hdf5(
+            src, OUTPUT_DIR, keep,
+            output_filename=output_filename,
+            metadata=metadata,
+            upload_dir=UPLOAD_DIR,
+            subdirectory=subdirectory,
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     src.unlink(missing_ok=True)
-    return {"committed_file": committed.name, "kept_sweeps": len(set(keep))}
+    return {
+        "committed_file": str(committed.relative_to(OUTPUT_DIR)),
+        "storage_dir": str(OUTPUT_DIR),
+        "kept_sweeps": len(set(keep)),
+    }
+
+
+@app.get("/storage/subdirs")
+async def list_storage_subdirs(max_depth: int = 3):
+    """List existing subdirectories under OUTPUT_DIR so the UI can offer
+    quick-pick chips. Capped depth keeps the scan cheap on slow NAS mounts."""
+    results: list[str] = []
+    if not OUTPUT_DIR.exists():
+        return {"output_dir": str(OUTPUT_DIR), "subdirs": results}
+    base = OUTPUT_DIR.resolve()
+    max_depth = max(1, min(int(max_depth), 5))
+    for path in OUTPUT_DIR.rglob("*"):
+        if not path.is_dir():
+            continue
+        try:
+            rel = path.resolve().relative_to(base)
+        except ValueError:
+            continue
+        if len(rel.parts) > max_depth:
+            continue
+        results.append(str(rel))
+    results.sort()
+    return {"output_dir": str(OUTPUT_DIR), "subdirs": results}
+
+
+@app.get("/config")
+async def get_config():
+    """Expose default paths so the UI can show where files will land."""
+    return {
+        "upload_dir": str(UPLOAD_DIR),
+        "staging_dir": str(STAGING_DIR),
+        "output_dir": str(OUTPUT_DIR),
+    }
 
 
 @app.delete("/staging/files/{h5_filename}")

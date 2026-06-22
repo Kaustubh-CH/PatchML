@@ -33,10 +33,13 @@
 
     /* ---------------- upload ---------------- */
     #dropzone {
-      border: 2px dashed #b0bec5; border-radius: 8px; padding: 32px;
+      display: block; width: 100%;
+      background: #f5f7fa; border: 1px solid #e0e0e0;
+      border-radius: 8px; padding: 32px;
       text-align: center; color: #607d8b; cursor: pointer; transition: .15s;
     }
-    #dropzone.drag { border-color: #2980b9; background: #e3f2fd; color: #1565c0; }
+    #dropzone:hover { background: #eceff5; }
+    #dropzone.drag { background: #e3f2fd; color: #1565c0; border-color: #2980b9; }
     #dropzone input { display: none; }
     #uploadStatus { margin-top: 12px; font-size: 0.9rem; color: #555; }
     #jobList { margin-top: 12px; font-size: 0.85rem; }
@@ -82,6 +85,15 @@
     .btn-discard-file { background: #c0392b; color: white; }
     .btn-discard-file:hover { background: #962d22; }
 
+    .file-card-footer {
+      display: flex; justify-content: flex-end; gap: 8px;
+      margin-top: 14px; padding-top: 12px; border-top: 1px solid #eee;
+    }
+    .file-card-footer button {
+      border: none; padding: 8px 14px; border-radius: 4px; cursor: pointer;
+      font-size: 0.85rem;
+    }
+
     .file-overlay-panel {
       border: 1px solid #e0e0e0; border-radius: 4px; padding: 8px; margin-bottom: 12px;
       background: #fcfcfc;
@@ -95,12 +107,25 @@
     /* ---------------- sweep rows ---------------- */
     .sweep-list { display: flex; flex-direction: column; gap: 4px; }
     .sweep-row {
-      display: grid; grid-template-columns: 1fr 260px 36px;
+      display: grid; grid-template-columns: 1fr 260px 36px 36px;
       gap: 12px; align-items: center;
       padding: 8px 12px; background: white;
       border: 1px solid #e0e0e0; border-radius: 6px;
       cursor: pointer; transition: .12s;
     }
+    .sweep-row .quick-discard {
+      background: transparent; border: 1px solid #e74c3c; color: #e74c3c;
+      width: 30px; height: 30px; border-radius: 6px;
+      cursor: pointer; line-height: 1;
+      display: flex; align-items: center; justify-content: center;
+      padding: 0;
+    }
+    .sweep-row .quick-discard svg { display: block; }
+    .sweep-row .quick-discard:hover { background: #fdecea; }
+    .sweep-row .quick-discard.restore {
+      border-color: #27ae60; color: #27ae60;
+    }
+    .sweep-row .quick-discard.restore:hover { background: #eafaf1; }
     .sweep-row:hover { border-color: #2980b9; background: #f8fbfd; }
     .sweep-row.expanded {
       border-color: #2980b9; background: #f0f8ff;
@@ -150,23 +175,32 @@
       display: grid;
       grid-template-columns: 2fr 1fr;
       grid-template-areas:
-        "sweep     params"
-        "overlay   fi"
-        "isi       channels";
+        "sweep         params"
+        "first-ap      sweep-stats"
+        "phase         isi"
+        "channels      channels";
       gap: 14px;
     }
     @media (max-width: 1000px) {
       .overview-grid {
         grid-template-columns: 1fr;
-        grid-template-areas: "sweep" "params" "overlay" "fi" "isi" "channels";
+        grid-template-areas:
+          "sweep"
+          "params"
+          "first-ap"
+          "sweep-stats"
+          "phase"
+          "isi"
+          "channels";
       }
     }
-    .panel-sweep    { grid-area: sweep;    }
-    .panel-overlay  { grid-area: overlay;  }
-    .panel-fi       { grid-area: fi;       }
-    .panel-isi      { grid-area: isi;      }
-    .panel-channels { grid-area: channels; }
-    .panel-params   { grid-area: params;   }
+    .panel-sweep        { grid-area: sweep;        }
+    .panel-first-ap     { grid-area: first-ap;     }
+    .panel-phase        { grid-area: phase;        }
+    .panel-isi          { grid-area: isi;          }
+    .panel-channels     { grid-area: channels;     }
+    .panel-params       { grid-area: params;       }
+    .panel-sweep-stats  { grid-area: sweep-stats;  }
 
     .panel {
       border: 1px solid #e0e0e0; border-radius: 4px; padding: 8px; background: #fcfcfc;
@@ -176,7 +210,7 @@
       text-transform: uppercase; letter-spacing: 0.5px;
     }
     .plot-area { width: 100%; height: 240px; }
-    .plot-area.tall { height: 300px; }
+    .plot-area.tall { height: 380px; }
 
     .params-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
     .params-table td { padding: 6px 8px; border-bottom: 1px solid #eee; }
@@ -190,6 +224,77 @@
     .channel-buttons button.active { background: #2980b9; color: white; }
     .empty { text-align: center; padding: 40px; color: #90a4ae; }
     .note { font-size: 0.75rem; color: #90a4ae; margin-top: 4px; }
+
+    /* ---------------- metadata page ---------------- */
+    body.metadata-mode main > section:not(#metadata-view) { display: none; }
+    #metadata-view { display: none; }
+    body.metadata-mode #metadata-view { display: block; }
+
+    .meta-summary { font-size: 0.9rem; color: #455a64; margin-bottom: 14px; }
+    .meta-summary strong { color: #263238; }
+    .meta-grid {
+      display: grid; grid-template-columns: 1fr 1fr;
+      gap: 12px 18px; margin-bottom: 12px;
+    }
+    @media (max-width: 700px) { .meta-grid { grid-template-columns: 1fr; } }
+    .meta-grid label, .meta-full {
+      display: flex; flex-direction: column;
+      font-size: 0.78rem; color: #607d8b; gap: 4px;
+      text-transform: uppercase; letter-spacing: 0.4px; font-weight: 600;
+    }
+    .meta-grid input, .meta-grid select,
+    .meta-full input, .meta-full textarea {
+      padding: 8px 10px; border: 1px solid #cfd8dc; border-radius: 4px;
+      font-size: 0.92rem; font-weight: 400; color: #263238;
+      text-transform: none; letter-spacing: 0;
+      font-family: inherit;
+    }
+    .meta-grid input:focus, .meta-grid select:focus,
+    .meta-full input:focus, .meta-full textarea:focus {
+      outline: none; border-color: #2980b9; box-shadow: 0 0 0 2px rgba(41,128,185,0.15);
+    }
+    .meta-grid input:disabled { background: #f5f5f5; color: #777; }
+    .meta-full { margin-bottom: 12px; }
+    .meta-actions {
+      display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px;
+      padding-top: 14px; border-top: 1px solid #eee;
+    }
+    .btn-cancel {
+      background: #fff; border: 1px solid #cfd8dc; color: #607d8b;
+      padding: 9px 18px; border-radius: 4px; cursor: pointer; font-size: 0.9rem;
+    }
+    .btn-cancel:hover { background: #f5f7fa; }
+    .meta-actions .btn-save {
+      background: #27ae60; color: white; border: none;
+      padding: 9px 18px; border-radius: 4px; cursor: pointer; font-size: 0.9rem;
+    }
+    .meta-actions .btn-save:hover { background: #1e8449; }
+
+    .folder-upload {
+      text-align: center; margin-top: 10px; font-size: 0.85rem; color: #607d8b;
+    }
+    .folder-upload label {
+      color: #2980b9; cursor: pointer; text-decoration: underline;
+    }
+    .folder-upload input { display: none; }
+
+    .subdir-chips {
+      display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px;
+      text-transform: none; letter-spacing: 0;
+    }
+    .subdir-chips .chip {
+      background: #eceff1; color: #2980b9;
+      padding: 3px 9px; border-radius: 999px;
+      font-size: 0.8rem; cursor: pointer; border: none;
+      text-decoration: underline; font-weight: 500;
+    }
+    .subdir-chips .chip:hover { background: #d8e6f0; }
+    .subdir-chips .chip.active { background: #2980b9; color: white; text-decoration: none; }
+    .subdir-chips .chip-empty { font-size: 0.78rem; color: #90a4ae; font-style: italic; }
+    .subdir-hint {
+      font-size: 0.75rem; color: #90a4ae; margin-top: 4px;
+      text-transform: none; letter-spacing: 0; font-weight: 400;
+    }
   </style>
 </head>
 <body>
@@ -212,6 +317,12 @@
       <div><strong>Click to select files</strong> or drag &amp; drop here</div>
       <div style="font-size:0.85rem;margin-top:4px;">.abf or .csv · multiple files allowed</div>
     </label>
+    <div class="folder-upload">
+      or <label>
+        upload an entire folder
+        <input type="file" id="folderInput" webkitdirectory directory multiple/>
+      </label>
+    </div>
     <div id="uploadStatus"></div>
     <div id="jobList"></div>
   </section>
@@ -221,9 +332,54 @@
     <div id="fileList"><div class="empty">No files yet — upload above to get started.</div></div>
   </section>
 
+  <section id="metadata-view" class="card">
+    <h2>Save recording — metadata</h2>
+    <div class="meta-summary">
+      Source: <strong id="meta-source">—</strong>
+      &nbsp;·&nbsp; Kept sweeps: <strong id="meta-kept-count">—</strong>
+    </div>
+    <form id="metadata-form" autocomplete="off">
+      <div class="meta-grid">
+        <label>Filename
+          <input type="text" id="meta-filename" name="_filename" required>
+        </label>
+        <label>Storage (fixed)
+          <input type="text" id="meta-storage" value="/data/processed" disabled>
+        </label>
+      </div>
+      <label class="meta-full">Subdirectory (optional — appended to the storage path)
+        <input type="text" id="meta-subdir" name="_subdir"
+               placeholder="e.g. paula/2025_11" autocomplete="off">
+        <div class="subdir-hint" id="meta-fullpath">Will save to: <code id="meta-fullpath-text"></code></div>
+        <div class="subdir-chips" id="meta-subdir-chips"></div>
+      </label>
+      <div class="meta-grid">
+        <label>Subject ID<input type="text" name="subject_id"></label>
+        <label>Condition / group<input type="text" name="condition" placeholder="e.g. control"></label>
+        <label>Cell type<input type="text" name="cell_type"></label>
+        <label>Electrode resistance (MΩ)<input type="number" step="0.1" name="electrode_resistance_mohm"></label>
+        <label>Recording date<input type="date" name="recording_date"></label>
+      </div>
+      <label class="meta-full">Notes
+        <textarea name="notes" rows="3" placeholder="Free-form notes, observations, anomalies…"></textarea>
+      </label>
+      <div class="meta-actions">
+        <button type="button" class="btn-cancel" onclick="cancelMetadata()">Cancel</button>
+        <button type="button" class="btn-discard-file" onclick="discardFromMetadata()">Discard file</button>
+        <button type="submit" class="btn-save">Save to library</button>
+      </div>
+    </form>
+  </section>
+
 </main>
 
 <script>
+// =========================================================================== //
+// Icons
+// =========================================================================== //
+const ICON_TRASH = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>`;
+const ICON_RESTORE = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>`;
+
 // =========================================================================== //
 // State
 // =========================================================================== //
@@ -241,8 +397,10 @@ const fileState = {};
 // =========================================================================== //
 const dz = document.getElementById('dropzone');
 const fileInput = document.getElementById('fileInput');
+const folderInput = document.getElementById('folderInput');
 
 fileInput.addEventListener('change', e => uploadFiles(e.target.files));
+if (folderInput) folderInput.addEventListener('change', e => uploadFiles(e.target.files));
 dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('drag'); });
 dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
 dz.addEventListener('drop', e => {
@@ -250,12 +408,30 @@ dz.addEventListener('drop', e => {
   uploadFiles(e.dataTransfer.files);
 });
 
+document.getElementById('metadata-form').addEventListener('submit', submitMetadata);
+document.getElementById('meta-subdir').addEventListener('input', refreshFullPathPreview);
+document.getElementById('meta-filename').addEventListener('input', refreshFullPathPreview);
+fetch('/config').then(r => r.ok ? r.json() : null).then(cfg => {
+  if (cfg && cfg.output_dir) document.getElementById('meta-storage').value = cfg.output_dir;
+  refreshFullPathPreview();
+}).catch(() => {});
+
 async function uploadFiles(fileList) {
   if (!fileList || !fileList.length) return;
+  const accepted = [];
+  for (const f of fileList) {
+    const n = f.name.toLowerCase();
+    if (n.endsWith('.abf') || n.endsWith('.csv')) accepted.push(f);
+  }
+  if (!accepted.length) {
+    document.getElementById('uploadStatus').textContent =
+      'No supported files found (.abf or .csv).';
+    return;
+  }
   const fd = new FormData();
-  for (const f of fileList) fd.append('files', f);
+  for (const f of accepted) fd.append('files', f);
   document.getElementById('uploadStatus').textContent =
-    `Uploading ${fileList.length} file(s)…`;
+    `Uploading ${accepted.length} file(s)${accepted.length !== fileList.length ? ` (skipped ${fileList.length - accepted.length} non-supported)` : ''}…`;
   try {
     const r = await fetch('/upload', { method: 'POST', body: fd });
     const j = await r.json();
@@ -388,7 +564,7 @@ function renderFileCard(key) {
       <div class="file-card-actions">
         ${isStaging ? `
           <button class="btn-discard-file" onclick="discardFile('${jsAttr(key)}')">Discard file</button>
-          <button class="btn-save" id="save-${cssId(key)}" onclick="saveFile('${jsAttr(key)}')">
+          <button class="btn-save" data-save-key="${cssId(key)}" onclick="saveFile('${jsAttr(key)}')">
             Save (${kept} of ${ov.n_sweeps})
           </button>` : ''}
       </div>
@@ -402,6 +578,14 @@ function renderFileCard(key) {
     <div class="sweep-list" id="sweeps-${cssId(key)}">
       ${ov.per_sweep.map(p => renderSweepRow(key, p)).join('')}
     </div>
+
+    ${isStaging ? `
+      <div class="file-card-footer">
+        <button class="btn-discard-file" onclick="discardFile('${jsAttr(key)}')">Discard file</button>
+        <button class="btn-save" data-save-key="${cssId(key)}" onclick="saveFile('${jsAttr(key)}')">
+          Save (${kept} of ${ov.n_sweeps})
+        </button>
+      </div>` : ''}
   `;
 
   // Attach click handlers
@@ -414,6 +598,15 @@ function renderFileCard(key) {
 function renderSweepRow(key, p) {
   const st = fileState[key];
   const discarded = st.discardedSet.has(p.sweep_idx);
+  const isStaging = st.mode === 'staging';
+  const btn = isStaging
+    ? `<button class="quick-discard ${discarded ? 'restore' : ''}"
+               title="${discarded ? 'Restore sweep' : 'Discard sweep'}"
+               aria-label="${discarded ? 'Restore sweep' : 'Discard sweep'}"
+               onclick="event.stopPropagation(); toggleDiscard('${jsAttr(key)}', ${p.sweep_idx})">
+         ${discarded ? ICON_RESTORE : ICON_TRASH}
+       </button>`
+    : '<span></span>';
   return `
     <div class="sweep-row ${discarded ? 'discarded' : ''}"
          data-sweep="${p.sweep_idx}" id="row-${cssId(key)}-${p.sweep_idx}">
@@ -422,9 +615,16 @@ function renderSweepRow(key, p) {
         <div class="sub">I=${p.current_pA} pA · APs=${p.n_ap} · RMP=${p.rmp_mv} mV · Vmin=${p.v_min_mv} · Vmax=${p.v_max_mv}</div>
       </div>
       <div class="spark" id="spark-${cssId(key)}-${p.sweep_idx}"></div>
+      ${btn}
       <div class="chevron">›</div>
     </div>
   `;
+}
+
+function toggleDiscard(key, sweepIdx) {
+  const st = fileState[key];
+  const willDiscard = !st.discardedSet.has(sweepIdx);
+  setDiscard(key, sweepIdx, willDiscard);
 }
 
 function fillFileSparklines(key) {
@@ -517,10 +717,19 @@ async function renderExpandedPanel(key, sweepIdx, panel) {
   const dataUrl = isStaging
     ? `/staging/traces/${encodeURIComponent(traceId)}/data`
     : `/traces/${encodeURIComponent(traceId)}/data`;
-  const traceData = await fetch(`${dataUrl}?max_points=3000&channel=${channel}`).then(r => r.json());
+  const currentChIdx = ov.current_channel ? ov.current_channel.index : null;
+  const [traceData, currentTraceData] = await Promise.all([
+    fetch(`${dataUrl}?max_points=3000&channel=${channel}`).then(r => r.json()),
+    currentChIdx != null && currentChIdx !== channel
+      ? fetch(`${dataUrl}?max_points=3000&channel=${currentChIdx}`).then(r => r.json())
+      : Promise.resolve(null),
+  ]);
 
   const discarded = st.discardedSet.has(sweepIdx);
   const sweepStats = ov.per_sweep.find(p => p.sweep_idx === sweepIdx);
+  const sweepTitle = (vd, cd) => cd
+    ? `Sweep ${sweepIdx} — I: ${cd.channel_name} (top) · V: ${vd.channel_name} (bottom)${discarded ? ' · DISCARDED' : ''}`
+    : `Sweep ${sweepIdx} — ${vd.channel_name} (${vd.channel_unit})${discarded ? ' · DISCARDED' : ''}`;
 
   panel.innerHTML = `
     ${isStaging ? `
@@ -532,15 +741,14 @@ async function renderExpandedPanel(key, sweepIdx, panel) {
 
     <div class="overview-grid">
       <div class="panel panel-sweep">
-        <h3>Sweep ${sweepIdx} — ${escapeHtml(traceData.channel_name)} (${escapeHtml(traceData.channel_unit)})${discarded ? ' · DISCARDED' : ''}</h3>
+        <h3>${escapeHtml(sweepTitle(traceData, currentTraceData))}</h3>
         <div class="plot-area tall" id="plot-sweep-${cssId(key)}-${sweepIdx}"></div>
       </div>
 
       <div class="panel panel-params">
         <h3>Cell parameters</h3>
         <table class="params-table">
-          ${Object.entries(ov.parameters).map(([k, v]) =>
-            `<tr><td>${escapeHtml(k)}</td><td>${formatVal(v)}</td></tr>`).join('')}
+          ${renderCellParamsRows(ov.parameters)}
         </table>
         <div class="note">
           ${ov.rheobase_sweep_idx !== null
@@ -550,14 +758,21 @@ async function renderExpandedPanel(key, sweepIdx, panel) {
         </div>
       </div>
 
-      <div class="panel panel-overlay">
-        <h3>All sweeps overlay (${ov.n_sweeps} sweeps)</h3>
-        <div class="plot-area" id="plot-overlay-${cssId(key)}-${sweepIdx}"></div>
+      <div class="panel panel-sweep-stats">
+        <h3>Sweep ${sweepIdx} — features</h3>
+        <table class="params-table">
+          ${renderSweepStatsRows(sweepStats)}
+        </table>
       </div>
 
-      <div class="panel panel-fi">
-        <h3>FI curve — APs vs current</h3>
-        <div class="plot-area" id="plot-fi-${cssId(key)}-${sweepIdx}"></div>
+      <div class="panel panel-first-ap">
+        <h3>First AP — sweep ${sweepIdx}</h3>
+        <div class="plot-area" id="plot-firstap-${cssId(key)}-${sweepIdx}"></div>
+      </div>
+
+      <div class="panel panel-phase">
+        <h3>Phase plot (dV/dt vs V)</h3>
+        <div class="plot-area" id="plot-phase-${cssId(key)}-${sweepIdx}"></div>
       </div>
 
       <div class="panel panel-isi">
@@ -590,18 +805,18 @@ async function renderExpandedPanel(key, sweepIdx, panel) {
       st.selectedChannel = ch;
       panel.querySelectorAll('.channel-buttons button').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
+      const cd = currentChIdx != null && currentChIdx !== ch ? currentTraceData : null;
       const d = await fetch(`${dataUrl}?max_points=3000&channel=${ch}`).then(r => r.json());
-      drawSweepPlot(`plot-sweep-${cssId(key)}-${sweepIdx}`, d);
-      panel.querySelector('.panel-sweep h3').textContent =
-        `Sweep ${sweepIdx} — ${d.channel_name} (${d.channel_unit})${discarded ? ' · DISCARDED' : ''}`;
+      drawDualTracePlot(`plot-sweep-${cssId(key)}-${sweepIdx}`, cd, d);
+      panel.querySelector('.panel-sweep h3').textContent = sweepTitle(d, cd);
     });
   });
   // Stop the click from bubbling up to the parent row (which would collapse the panel)
   panel.addEventListener('click', e => e.stopPropagation());
 
-  drawSweepPlot(`plot-sweep-${cssId(key)}-${sweepIdx}`, traceData);
-  drawOverlayPlot(`plot-overlay-${cssId(key)}-${sweepIdx}`, ov);
-  drawFiPlot(`plot-fi-${cssId(key)}-${sweepIdx}`, ov);
+  drawDualTracePlot(`plot-sweep-${cssId(key)}-${sweepIdx}`, currentTraceData, traceData);
+  drawFirstApPlot(`plot-firstap-${cssId(key)}-${sweepIdx}`, sweepStats);
+  drawPhasePlot(`plot-phase-${cssId(key)}-${sweepIdx}`, sweepStats);
   drawIsiPlot(`plot-isi-${cssId(key)}-${sweepIdx}`, ov, sweepIdx);
 
   panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -615,9 +830,19 @@ function setDiscard(key, sweepIdx, discarded) {
   if (discarded) st.discardedSet.add(sweepIdx);
   else st.discardedSet.delete(sweepIdx);
 
-  // Update row look
+  // Update row look (class + quick-discard button)
   const row = document.getElementById(`row-${cssId(key)}-${sweepIdx}`);
-  if (row) row.classList.toggle('discarded', discarded);
+  if (row) {
+    row.classList.toggle('discarded', discarded);
+    const quick = row.querySelector('.quick-discard');
+    if (quick) {
+      quick.classList.toggle('restore', discarded);
+      const label = discarded ? 'Restore sweep' : 'Discard sweep';
+      quick.title = label;
+      quick.setAttribute('aria-label', label);
+      quick.innerHTML = discarded ? ICON_RESTORE : ICON_TRASH;
+    }
+  }
 
   // Swap button in expanded panel
   const panel = document.getElementById(`xpanel-${cssId(key)}-${sweepIdx}`);
@@ -635,18 +860,20 @@ function setDiscard(key, sweepIdx, discarded) {
     }
   }
 
-  // Update overlay + Save-button label
+  // Update overlay + Save-button labels (both header and footer)
   drawFileOverlay(key);
-  const saveBtn = document.getElementById(`save-${cssId(key)}`);
-  if (saveBtn) {
-    const ov = st.overview;
-    const kept = ov.n_sweeps - st.discardedSet.size;
-    saveBtn.textContent = `Save (${kept} of ${ov.n_sweeps})`;
-    saveBtn.disabled = kept === 0;
-  }
+  const ov = st.overview;
+  const kept = ov.n_sweeps - st.discardedSet.size;
+  document.querySelectorAll(`.btn-save[data-save-key="${cssId(key)}"]`).forEach(btn => {
+    btn.textContent = `Save (${kept} of ${ov.n_sweeps})`;
+    btn.disabled = kept === 0;
+  });
 }
 
-async function saveFile(key) {
+// Metadata page state — populated when the user clicks Save on a staging card.
+let metadataContext = null;
+
+function saveFile(key) {
   const st = fileState[key];
   const ov = st.overview;
   const keep = ov.per_sweep
@@ -656,18 +883,130 @@ async function saveFile(key) {
     alert('At least one sweep must remain enabled to save.');
     return;
   }
-  const r = await fetch(`/staging/files/${encodeURIComponent(ov.h5_file)}/commit`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ keep_sweeps: keep }),
-  });
-  if (!r.ok) {
-    const err = await r.json().catch(() => ({ detail: r.statusText }));
-    alert(`Save failed: ${err.detail}`);
-    return;
+  metadataContext = {
+    key,
+    h5_file: ov.h5_file,
+    source_file: ov.source_file,
+    kept_sweeps: keep,
+    n_sweeps: ov.n_sweeps,
+  };
+
+  const form = document.getElementById('metadata-form');
+  form.reset();
+  document.getElementById('meta-filename').value = ov.h5_file.replace(/\.h5$/, '');
+  document.getElementById('meta-source').textContent = ov.source_file;
+  document.getElementById('meta-kept-count').textContent = `${keep.length} of ${ov.n_sweeps}`;
+
+  refreshFullPathPreview();
+  loadSubdirChips();
+
+  document.body.classList.add('metadata-mode');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function refreshFullPathPreview() {
+  const base = document.getElementById('meta-storage').value || '';
+  const sub = (document.getElementById('meta-subdir').value || '').trim().replace(/^\/+|\/+$/g, '');
+  let name = (document.getElementById('meta-filename').value || '').trim();
+  if (!name) name = '(filename).h5';
+  else if (!/\.h5$/i.test(name)) name = `${name}.h5`;
+  const parts = [base.replace(/\/+$/, '')];
+  if (sub) parts.push(sub);
+  parts.push(name);
+  document.getElementById('meta-fullpath-text').textContent = parts.join('/');
+}
+
+async function loadSubdirChips() {
+  const container = document.getElementById('meta-subdir-chips');
+  if (!container) return;
+  container.innerHTML = '<span class="chip-empty">Loading…</span>';
+  try {
+    const r = await fetch('/storage/subdirs');
+    const j = await r.json();
+    const subs = (j.subdirs || []);
+    container.innerHTML = '';
+    if (!subs.length) {
+      container.innerHTML = '<span class="chip-empty">No existing subdirectories yet</span>';
+      return;
+    }
+    const currentSub = (document.getElementById('meta-subdir').value || '').trim();
+    for (const s of subs) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip' + (s === currentSub ? ' active' : '');
+      chip.textContent = s;
+      chip.onclick = () => {
+        const input = document.getElementById('meta-subdir');
+        input.value = (input.value.trim() === s) ? '' : s;
+        for (const c of container.querySelectorAll('.chip')) c.classList.remove('active');
+        if (input.value === s) chip.classList.add('active');
+        refreshFullPathPreview();
+      };
+      container.appendChild(chip);
+    }
+  } catch (e) {
+    container.innerHTML = '<span class="chip-empty">Could not load subdirectories</span>';
   }
-  delete fileState[key];
+}
+
+function cancelMetadata() {
+  metadataContext = null;
+  document.body.classList.remove('metadata-mode');
+}
+
+async function discardFromMetadata() {
+  if (!metadataContext) return;
+  const ctx = metadataContext;
+  if (!confirm(`Discard ${ctx.source_file}? The staged HDF5 will be deleted without saving.`)) return;
+  await fetch(`/staging/files/${encodeURIComponent(ctx.h5_file)}`, { method: 'DELETE' });
+  delete fileState[ctx.key];
+  metadataContext = null;
+  document.body.classList.remove('metadata-mode');
   await loadAllFiles();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function submitMetadata(event) {
+  if (event) event.preventDefault();
+  if (!metadataContext) return;
+  const ctx = metadataContext;
+  const form = document.getElementById('metadata-form');
+  const fd = new FormData(form);
+  const md = {};
+  for (const [k, v] of fd.entries()) {
+    if (k.startsWith('_')) continue;
+    const s = String(v).trim();
+    if (s) md[k] = s;
+  }
+  const filename = (document.getElementById('meta-filename').value || ctx.h5_file).trim();
+  const subdirectory = (document.getElementById('meta-subdir').value || '').trim().replace(/^\/+|\/+$/g, '');
+
+  const submitBtn = form.querySelector('button[type="submit"]');
+  if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Saving…'; }
+  try {
+    const r = await fetch(`/staging/files/${encodeURIComponent(ctx.h5_file)}/commit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        keep_sweeps: ctx.kept_sweeps,
+        output_filename: filename,
+        subdirectory: subdirectory || null,
+        metadata: md,
+      }),
+    });
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({ detail: r.statusText }));
+      alert(`Save failed: ${err.detail}`);
+      return;
+    }
+    delete fileState[ctx.key];
+    metadataContext = null;
+    document.body.classList.remove('metadata-mode');
+    await loadAllFiles();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } finally {
+    if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Save to library'; }
+  }
 }
 
 async function discardFile(key) {
@@ -699,54 +1038,145 @@ function renderSparkline(containerId, data, width = 800, height = 56) {
   </svg>`;
 }
 
-function drawSweepPlot(divId, d) {
-  Plotly.newPlot(divId, [{
-    x: d.time, y: d.signal, mode: 'lines',
-    line: { color: '#2980b9', width: 1.2 },
-    name: d.channel_name,
-  }], {
-    margin: { l: 50, r: 10, t: 6, b: 36 },
-    xaxis: { title: 'time (s)' },
-    yaxis: { title: `${d.channel_name} (${d.channel_unit})` },
+function drawDualTracePlot(divId, currentData, voltageData) {
+  if (!voltageData) return;
+  if (!currentData) {
+    Plotly.newPlot(divId, [{
+      x: voltageData.time, y: voltageData.signal, mode: 'lines',
+      line: { color: '#2980b9', width: 1.2 },
+      name: voltageData.channel_name,
+    }], {
+      margin: { l: 60, r: 10, t: 6, b: 36 },
+      xaxis: { title: 'time (s)' },
+      yaxis: { title: `${voltageData.channel_name} (${voltageData.channel_unit})` },
+      hovermode: 'x unified',
+      showlegend: false,
+    }, { responsive: true, displaylogo: false });
+    return;
+  }
+  Plotly.newPlot(divId, [
+    {
+      x: currentData.time, y: currentData.signal, mode: 'lines',
+      line: { color: '#e67e22', width: 1.2 },
+      xaxis: 'x', yaxis: 'y',
+      hovertemplate: `I: %{y:.1f} ${currentData.channel_unit}<extra></extra>`,
+      name: currentData.channel_name,
+    },
+    {
+      x: voltageData.time, y: voltageData.signal, mode: 'lines',
+      line: { color: '#2980b9', width: 1.2 },
+      xaxis: 'x2', yaxis: 'y2',
+      hovertemplate: `V: %{y:.1f} ${voltageData.channel_unit}<extra></extra>`,
+      name: voltageData.channel_name,
+    },
+  ], {
+    margin: { l: 65, r: 10, t: 6, b: 36 },
+    xaxis:  { matches: 'x2', showticklabels: false, anchor: 'y' },
+    xaxis2: { title: 'time (s)', anchor: 'y2' },
+    yaxis:  { title: `${currentData.channel_name} (${currentData.channel_unit})`,
+              domain: [0.55, 1.0], anchor: 'x' },
+    yaxis2: { title: `${voltageData.channel_name} (${voltageData.channel_unit})`,
+              domain: [0.0, 0.45], anchor: 'x2' },
     hovermode: 'x unified',
     showlegend: false,
   }, { responsive: true, displaylogo: false });
 }
 
-function drawOverlayPlot(divId, overview) {
-  const t = overview.overlay.time_s;
-  const palette = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd',
-                   '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf'];
-  const traces = overview.overlay.sweeps.map((s, i) => ({
-    x: t, y: s.voltage_mv, mode: 'lines',
-    line: { color: palette[i % palette.length], width: 0.8 },
-    name: `${s.current_pA} pA`,
-    hovertemplate: `sweep ${s.sweep_idx} · ${s.current_pA} pA · %{y:.1f}<extra></extra>`,
-  }));
+function drawFirstApPlot(divId, sweepStats) {
+  const el = document.getElementById(divId);
+  if (!el) return;
+  const feats = sweepStats && sweepStats.ap_features;
+  if (!feats || !feats.window_time_s || !feats.window_time_s.length) {
+    el.innerHTML = `<div class="empty" style="padding:60px;">No AP detected in this sweep</div>`;
+    return;
+  }
+  const t = feats.window_time_s;
+  const v = feats.window_voltage_mv;
+  const thrIdx = feats.threshold_idx_in_window;
+  const peakIdx = feats.peak_idx_in_window;
+  const traces = [{
+    x: t, y: v, mode: 'lines',
+    line: { color: '#1f77b4', width: 1.6 },
+    name: 'first AP',
+  }];
+  const markers = [];
+  if (thrIdx != null && t[thrIdx] !== undefined) {
+    markers.push({ x: [t[thrIdx]], y: [v[thrIdx]], name: 'threshold',
+                   color: '#e74c3c', label: `thr ${feats.threshold_mv} mV` });
+  }
+  if (peakIdx != null && t[peakIdx] !== undefined) {
+    markers.push({ x: [t[peakIdx]], y: [v[peakIdx]], name: 'peak',
+                   color: '#27ae60', label: `peak ${feats.peak_mv} mV` });
+  }
+  for (const m of markers) {
+    traces.push({
+      x: m.x, y: m.y, mode: 'markers+text', name: m.name,
+      marker: { color: m.color, size: 9, symbol: 'circle' },
+      text: [m.label], textposition: 'top right', textfont: { size: 10 },
+      hovertemplate: `${m.label}<extra></extra>`,
+    });
+  }
   Plotly.newPlot(divId, traces, {
     margin: { l: 50, r: 10, t: 6, b: 36 },
     xaxis: { title: 'time (s)' },
-    yaxis: { title: `voltage (${overview.voltage_channel.unit})` },
+    yaxis: { title: 'voltage (mV)' },
     showlegend: false,
     hovermode: 'closest',
   }, { responsive: true, displaylogo: false });
 }
 
-function drawFiPlot(divId, overview) {
-  const pairs = overview.fi_curve.current_pA
-    .map((c, i) => [c, overview.fi_curve.n_ap[i]])
-    .sort((a, b) => a[0] - b[0]);
+function drawPhasePlot(divId, sweepStats) {
+  const el = document.getElementById(divId);
+  if (!el) return;
+  const feats = sweepStats && sweepStats.ap_features;
+  if (!feats || !feats.window_voltage_mv || !feats.window_voltage_mv.length) {
+    el.innerHTML = `<div class="empty" style="padding:60px;">No AP detected in this sweep</div>`;
+    return;
+  }
   Plotly.newPlot(divId, [{
-    x: pairs.map(p => p[0]), y: pairs.map(p => p[1]),
-    mode: 'lines+markers',
-    line: { color: '#7f3c8d', width: 1.6 },
-    marker: { color: '#7f3c8d', size: 6 },
+    x: feats.window_voltage_mv, y: feats.window_dvdt_mv_per_ms, mode: 'lines',
+    line: { color: '#7f3c8d', width: 1.4 },
+    hovertemplate: 'V=%{x:.1f} mV<br>dV/dt=%{y:.1f} mV/ms<extra></extra>',
   }], {
-    margin: { l: 50, r: 10, t: 6, b: 36 },
-    xaxis: { title: 'current step (pA)' },
-    yaxis: { title: 'number of APs' },
+    margin: { l: 55, r: 10, t: 6, b: 36 },
+    xaxis: { title: 'voltage (mV)', zeroline: true },
+    yaxis: { title: 'dV/dt (mV/ms)', zeroline: true },
     showlegend: false,
+    hovermode: 'closest',
   }, { responsive: true, displaylogo: false });
+}
+
+function renderCellParamsRows(params) {
+  if (!params) return '';
+  return Object.entries(params)
+    .filter(([_, v]) => v !== null && v !== undefined && v !== '')
+    .map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${formatVal(v)}</td></tr>`)
+    .join('');
+}
+
+function renderSweepStatsRows(p) {
+  if (!p) return '';
+  const f = p.ap_features || {};
+  const rows = [
+    ['Current step (pA)', p.current_pA],
+    ['APs in sweep', p.n_ap],
+    ['RMP (mV)', p.rmp_mv],
+    ['V min (mV)', p.v_min_mv],
+    ['V max (mV)', p.v_max_mv],
+    ['Latency to 1st AP (ms)', p.latency_ms],
+    ['Mean ISI (ms)', p.mean_isi_ms],
+    ['Mean firing rate (Hz)', p.mean_firing_rate_hz],
+    ['Adaptation index', p.adaptation_index],
+    ['1st AP threshold (mV)', f.threshold_mv],
+    ['1st AP peak (mV)', f.peak_mv],
+    ['1st AP amplitude (mV)', f.amplitude_mv],
+    ['1st AP half-width (ms)', f.half_width_ms],
+    ['1st AP AHP (mV)', f.ahp_mv],
+  ];
+  return rows
+    .filter(([_, v]) => v !== null && v !== undefined && v !== '')
+    .map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${formatVal(v)}</td></tr>`)
+    .join('');
 }
 
 function drawIsiPlot(divId, overview, sweepIdx) {

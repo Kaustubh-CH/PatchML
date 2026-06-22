@@ -5,13 +5,22 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      # Map ./data on the host (or your NAS mount point) into the container.
-      # To use a NAS, replace ./data with the NAS mount path, e.g. /mnt/nas/patchml
-      - ./data:/data
+      # Recordings live on the lab NAS (CIFS mount on the host).
+      # Mounted at the SAME path inside the container so the UI can display the
+      # real NAS path with no translation.
+      # create_host_path: false makes `docker compose up` fail loudly if the NAS
+      # isn't mounted, instead of silently creating an empty local directory and
+      # writing data there.
+      - type: bind
+        source: /mnt/benshalom-nas/patch_ML
+        target: /mnt/benshalom-nas/patch_ML
+        bind:
+          create_host_path: false
+      - ./app:/patchml/app
     environment:
-      - UPLOAD_DIR=/data/uploads
-      - OUTPUT_DIR=/data/processed
-      - STAGING_DIR=/data/staging
+      - UPLOAD_DIR=/mnt/benshalom-nas/patch_ML/uploads
+      - OUTPUT_DIR=/mnt/benshalom-nas/patch_ML/processed
+      - STAGING_DIR=/mnt/benshalom-nas/patch_ML/staging
       - MAX_FILE_MB=500
     restart: unless-stopped
     healthcheck:

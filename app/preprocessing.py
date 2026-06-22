@@ -369,31 +369,175 @@ def _steady_state_current(current_trace: np.ndarray) -> float:
     return float(np.mean(current_trace[lo:hi]))
 
 
-def commit_staged_hdf5(staged_path: Path, output_dir: Path, keep_sweeps: list[int]) -> Path:
+def _first_ap_features(
+    v_mv: np.ndarray,
+    time_s: np.ndarray,
+    fs: float,
+    spike_indices: np.ndarray,
+    window_pre_ms: float = 5.0,
+    window_post_ms: float = 25.0,
+    dvdt_threshold_mv_per_ms: float = 10.0,
+) -> dict | None:
+    """
+    Compute first-AP features (threshold via dV/dt crossing, peak, amplitude,
+    half-width, AHP) and return a short voltage / dV/dt window around the spike
+    suitable for the first-AP detail and phase plots.
+    """
+    if spike_indices.size == 0 or fs <= 0 or v_mv.size < 5:
+        return None
+
+    n = v_mv.size
+    pre_n = max(1, int(round(window_pre_ms / 1000.0 * fs)))
+    post_n = max(1, int(round(window_post_ms / 1000.0 * fs)))
+    upcross = int(spike_indices[0])
+
+    peak_window_end = min(upcross + max(1, int(round(0.005 * fs))), n)
+    if peak_window_end > upcross:
+        peak_idx = upcross + int(np.argmax(v_mv[upcross:peak_window_end]))
+    else:
+        peak_idx = upcross
+    peak_mv = float(v_mv[peak_idx])
+
+    dt_s = 1.0 / fs
+    dvdt_mv_per_s = np.gradient(v_mv.astype(np.float64), dt_s)
+    dvdt_mv_per_ms = dvdt_mv_per_s / 1000.0
+
+    thr_search_start = max(0, upcross - max(1, int(round(0.005 * fs))))
+    thr_idx = thr_search_start
+    for i in range(upcross, thr_search_start - 1, -1):
+        if dvdt_mv_per_ms[i] < dvdt_threshold_mv_per_ms:
+            thr_idx = i
+            break
+    threshold_mv = float(v_mv[thr_idx])
+    amplitude_mv = peak_mv - threshold_mv
+
+    half_v = (peak_mv + threshold_mv) / 2.0
+    half_hi = min(peak_idx + max(1, int(round(0.01 * fs))), n)
+    above = np.where(v_mv[thr_idx:half_hi] >= half_v)[0]
+    half_width_ms = float(above[-1] - above[0]) / fs * 1000.0 if above.size >= 2 else None
+
+    ahp_lo = min(peak_idx + max(1, int(round(0.001 * fs))), n - 1)
+    ahp_hi = min(peak_idx + max(2, int(round(0.05 * fs))), n)
+    if ahp_hi > ahp_lo + 1:
+        ahp_min_mv = float(np.min(v_mv[ahp_lo:ahp_hi]))
+        ahp_mv = ahp_min_mv - threshold_mv
+    else:
+        ahp_min_mv = None
+        ahp_mv = None
+
+    win_lo = max(0, thr_idx - pre_n)
+    win_hi = min(n, peak_idx + post_n)
+    win_t = time_s[win_lo:win_hi].astype(np.float32)
+    win_v = v_mv[win_lo:win_hi].astype(np.float32)
+    win_dvdt = dvdt_mv_per_ms[win_lo:win_hi].astype(np.float32)
+
+    return {
+        "threshold_mv": round(threshold_mv, 2),
+        "peak_mv": round(peak_mv, 2),
+        "amplitude_mv": round(amplitude_mv, 2),
+        "half_width_ms": round(half_width_ms, 3) if half_width_ms is not None else None,
+        "ahp_min_mv": round(ahp_min_mv, 2) if ahp_min_mv is not None else None,
+        "ahp_mv": round(ahp_mv, 2) if ahp_mv is not None else None,
+        "latency_s": round(float(time_s[upcross] - time_s[0]), 4),
+        "threshold_idx_in_window": int(thr_idx - win_lo),
+        "peak_idx_in_window": int(peak_idx - win_lo),
+        "window_time_s": [round(float(x), 6) for x in win_t.tolist()],
+        "window_voltage_mv": [round(float(x), 3) for x in win_v.tolist()],
+        "window_dvdt_mv_per_ms": [round(float(x), 2) for x in win_dvdt.tolist()],
+    }
+
+
+def _safe_subdir(output_dir: Path, subdirectory: str | None) -> Path:
+    """
+    Resolve `output_dir / subdirectory` and verify the result stays inside
+    output_dir. Returns output_dir unchanged if subdirectory is empty/None.
+    Raises ValueError on traversal attempts or absolute paths.
+    """
+    if not subdirectory or not str(subdirectory).strip():
+        return output_dir
+    sub = str(subdirectory).strip().strip("/")
+    if not sub:
+        return output_dir
+    sub_path = Path(sub)
+    if sub_path.is_absolute() or any(part == ".." for part in sub_path.parts):
+        raise ValueError(f"Invalid subdirectory: {subdirectory!r}")
+    base_resolved = output_dir.resolve()
+    target = (output_dir / sub_path).resolve()
+    try:
+        target.relative_to(base_resolved)
+    except ValueError:
+        raise ValueError(f"Subdirectory escapes storage root: {subdirectory!r}")
+    return output_dir / sub_path
+
+
+def commit_staged_hdf5(
+    staged_path: Path,
+    output_dir: Path,
+    keep_sweeps: list[int],
+    output_filename: str | None = None,
+    metadata: dict | None = None,
+    upload_dir: Path | None = None,
+    subdirectory: str | None = None,
+) -> Path:
     """
     Rewrite a staged HDF5 into output_dir keeping only the listed sweep indices.
     Time vector and per-channel metadata are preserved verbatim.
+
+    If output_filename is provided, the committed file uses that name (with .h5
+    appended if missing); any path components are stripped for safety.
+    If metadata is provided, non-empty entries are saved as a JSON attribute.
+    If upload_dir is provided, the originating raw file (identified via the
+    staged file's `source_file` attr) is removed once the commit succeeds.
+    If subdirectory is provided, the file is written to
+    `output_dir / subdirectory / filename` (created if missing); traversal
+    outside output_dir is rejected.
     """
     if not staged_path.exists():
         raise FileNotFoundError(f"Staged file not found: {staged_path}")
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    dst = output_dir / staged_path.name
+    target_dir = _safe_subdir(output_dir, subdirectory)
+    target_dir.mkdir(parents=True, exist_ok=True)
 
+    if output_filename and str(output_filename).strip():
+        name = Path(str(output_filename).strip()).name
+        if not name.lower().endswith(".h5"):
+            name = f"{name}.h5"
+    else:
+        name = staged_path.name
+    dst = target_dir / name
+
+    clean_md = None
+    if isinstance(metadata, dict):
+        clean_md = {
+            k: v for k, v in metadata.items()
+            if v is not None and not (isinstance(v, str) and not v.strip())
+        } or None
+
+    raw_upload_name = ""
     with h5py.File(staged_path, "r") as src:
         n_total = int(src.attrs.get("n_sweeps", src["sweeps_raw"].shape[0]))
         keep = sorted({int(i) for i in keep_sweeps if 0 <= int(i) < n_total})
         if not keep:
             raise ValueError("No sweeps selected to commit.")
+        raw_upload_name = str(src.attrs.get("source_file", "") or "")
 
         with h5py.File(dst, "w") as out:
             for k, v in src.attrs.items():
                 out.attrs[k] = v
             out.attrs["n_sweeps"] = len(keep)
             out.attrs["kept_original_indices"] = json.dumps(keep)
+            if clean_md:
+                out.attrs["metadata"] = json.dumps(clean_md)
             out.create_dataset("time_s", data=src["time_s"][:], compression="gzip")
             out.create_dataset("sweeps_raw", data=src["sweeps_raw"][keep, :, :], compression="gzip")
             out.create_dataset("sweeps_processed", data=src["sweeps_processed"][keep, :, :], compression="gzip")
+
+    if upload_dir is not None and raw_upload_name:
+        raw = upload_dir / Path(raw_upload_name).name
+        try:
+            raw.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("Failed to remove raw upload %s: %s", raw, exc)
 
     logger.info("Committed %d/%d sweeps from %s → %s",
                 len(keep), n_total, staged_path.name, dst)
@@ -437,8 +581,23 @@ def compute_cell_overview(processed_dir: Path, h5_filename: str,
 
         sp_idx = _spike_indices(v, fs)
         spike_times = time[sp_idx].tolist() if sp_idx.size else []
-        isi_ms = (np.diff(time[sp_idx]) * 1000.0).tolist() if sp_idx.size >= 2 else []
+        isi_ms_arr = np.diff(time[sp_idx]) * 1000.0 if sp_idx.size >= 2 else np.array([], dtype=np.float32)
+        isi_ms = isi_ms_arr.tolist()
         rmp_mv = float(np.mean(v[: max(1, int(fs * 0.05))]))  # first 50 ms
+
+        ap_features = _first_ap_features(v, time, fs, sp_idx)
+        latency_ms = (
+            round(float(time[sp_idx[0]] - time[0]) * 1000.0, 2)
+            if sp_idx.size else None
+        )
+        adaptation_index = (
+            round(float(isi_ms_arr[-1] / isi_ms_arr[0]), 3)
+            if isi_ms_arr.size >= 2 and isi_ms_arr[0] > 0 else None
+        )
+        mean_isi_ms = round(float(np.mean(isi_ms_arr)), 2) if isi_ms_arr.size else None
+        mean_firing_rate_hz = (
+            round(1000.0 / mean_isi_ms, 2) if mean_isi_ms and mean_isi_ms > 0 else None
+        )
 
         per_sweep.append({
             "sweep_idx": s,
@@ -449,6 +608,11 @@ def compute_cell_overview(processed_dir: Path, h5_filename: str,
             "rmp_mv": round(rmp_mv, 2),
             "v_min_mv": round(float(np.min(v)), 2),
             "v_max_mv": round(float(np.max(v)), 2),
+            "latency_ms": latency_ms,
+            "adaptation_index": adaptation_index,
+            "mean_isi_ms": mean_isi_ms,
+            "mean_firing_rate_hz": mean_firing_rate_hz,
+            "ap_features": ap_features,
         })
 
     # FI curve
@@ -463,26 +627,15 @@ def compute_cell_overview(processed_dir: Path, h5_filename: str,
     no_spike_rmps = [p["rmp_mv"] for p in per_sweep if p["n_ap"] == 0]
     rmp_cell_mv = float(np.mean(no_spike_rmps)) if no_spike_rmps else None
 
-    # AP-shape features from rheobase sweep (best-effort)
+    # AP-shape features from rheobase sweep (reuse the per-sweep helper)
     ap_threshold_mv = ap_amplitude_mv = ap_half_width_ms = ahp_amplitude_mv = None
     if rheobase_sweep_idx is not None:
-        v_rheo = sweeps[rheobase_sweep_idx, v_idx]
-        sp = _spike_indices(v_rheo, fs)
-        if sp.size:
-            first = int(sp[0])
-            window = v_rheo[first: min(first + int(fs * 0.01), v_rheo.size)]
-            if window.size:
-                peak_mv = float(np.max(window))
-                ap_threshold_mv = round(float(v_rheo[first]), 2)
-                ap_amplitude_mv = round(peak_mv - ap_threshold_mv, 2)
-                half_v = (peak_mv + ap_threshold_mv) / 2.0
-                above = np.where(window >= half_v)[0]
-                if above.size >= 2:
-                    ap_half_width_ms = round((above[-1] - above[0]) / fs * 1000.0, 3)
-            tail = v_rheo[min(first + int(fs * 0.005), v_rheo.size - 1):
-                          min(first + int(fs * 0.05), v_rheo.size)]
-            if tail.size and ap_threshold_mv is not None:
-                ahp_amplitude_mv = round(float(np.min(tail)) - ap_threshold_mv, 2)
+        feats = per_sweep[rheobase_sweep_idx].get("ap_features")
+        if feats:
+            ap_threshold_mv = feats.get("threshold_mv")
+            ap_amplitude_mv = feats.get("amplitude_mv")
+            ap_half_width_ms = feats.get("half_width_ms")
+            ahp_amplitude_mv = feats.get("ahp_mv")
 
     # Input resistance — slope of V over I across subthreshold sweeps
     input_resistance_mohm = None
@@ -505,9 +658,6 @@ def compute_cell_overview(processed_dir: Path, h5_filename: str,
         "AP Amplitude (mV)": ap_amplitude_mv,
         "AP Half-Width (ms)": ap_half_width_ms,
         "AHP Amplitude (mV)": ahp_amplitude_mv,
-        "Sag (mV)": None,
-        "Sweeps": n_sweeps,
-        "Protocol": protocol or "unknown",
     }
 
     # Downsampled overlay for plotting
