@@ -2,9 +2,10 @@
 Patch clamp data preprocessing pipeline.
 
 Supports ABF (Axon Binary Format) and CSV inputs.
-Outputs a standardized HDF5 archive per recording.
+Each recording is stored as an HDF5 archive containing all sweeps × all channels.
 """
 
+import json
 import logging
 import uuid
 from pathlib import Path
@@ -33,81 +34,81 @@ def _notch_filter(data: np.ndarray, freq_hz: float, fs_hz: float, quality: float
     return filtfilt(b, a, data)
 
 
-# --------------------------------------------------------------------------- #
-# Baseline correction
-# --------------------------------------------------------------------------- #
-
 def _baseline_correct(sweep: np.ndarray, baseline_samples: int = 500) -> np.ndarray:
-    """Subtract mean of the first `baseline_samples` points from the sweep."""
     n = min(baseline_samples, len(sweep) // 10)
     return sweep - sweep[:n].mean()
 
 
 # --------------------------------------------------------------------------- #
-# ABF reader
+# Readers — return a dict with sweeps shaped (n_sweeps, n_channels, n_samples)
 # --------------------------------------------------------------------------- #
 
 def _read_abf(path: Path) -> dict:
-    """Load an ABF file and return a dict of arrays ready for preprocessing."""
     abf = pyabf.ABF(str(path))
-    fs = abf.dataRate  # samples per second
+    fs = abf.dataRate
 
-    sweeps_voltage = []
-    sweeps_current = []
+    n_sweeps = abf.sweepCount
+    n_channels = abf.channelCount
+    sweep_len = len(abf.sweepX)
 
-    for sweep_idx in range(abf.sweepCount):
-        abf.setSweep(sweep_idx, channel=0)
-        voltage = abf.sweepY.copy()
-        sweeps_voltage.append(voltage)
-
-        # Channel 1 is typically the command current; fall back to zeros.
-        try:
-            abf.setSweep(sweep_idx, channel=1)
-            current = abf.sweepY.copy()
-        except Exception:
-            current = np.zeros_like(voltage)
-        sweeps_current.append(current)
+    sweeps = np.empty((n_sweeps, n_channels, sweep_len), dtype=np.float32)
+    for s in range(n_sweeps):
+        for c in range(n_channels):
+            abf.setSweep(s, channel=c)
+            sweeps[s, c] = abf.sweepY
 
     return {
         "sampling_rate_hz": float(fs),
-        "sweeps_voltage": np.array(sweeps_voltage),   # (n_sweeps, n_samples)
-        "sweeps_current": np.array(sweeps_current),
-        "time_s": abf.sweepX.copy(),
-        "voltage_units": abf.sweepUnitsY,
-        "current_units": "pA",
+        "sweeps": sweeps,
+        "time_s": abf.sweepX.copy().astype(np.float32),
+        "channel_names": list(abf.adcNames),
+        "channel_units": list(abf.adcUnits),
         "source_format": "ABF",
-        "abf_protocol": abf.protocol,
+        "protocol": abf.protocol,
     }
 
 
 def _read_csv(path: Path) -> dict:
-    """
-    Load a simple CSV where columns are time, voltage[, current].
-    First row must be a header.
-    """
     data = np.genfromtxt(str(path), delimiter=",", names=True)
-    cols = data.dtype.names
+    cols = list(data.dtype.names)
 
     time_col = next((c for c in cols if "time" in c.lower()), cols[0])
-    volt_col = next((c for c in cols if any(k in c.lower() for k in ("voltage", "vm", "v"))), cols[1])
-    curr_col = next((c for c in cols if any(k in c.lower() for k in ("current", "im", "i"))), None)
+    other_cols = [c for c in cols if c != time_col]
 
-    time = data[time_col]
-    voltage = data[volt_col]
-    current = data[curr_col] if curr_col else np.zeros_like(voltage)
+    time = data[time_col].astype(np.float32)
+    n_samples = len(time)
+    n_channels = len(other_cols)
+
+    sweeps = np.empty((1, n_channels, n_samples), dtype=np.float32)
+    for i, c in enumerate(other_cols):
+        sweeps[0, i] = data[c].astype(np.float32)
 
     dt = float(np.median(np.diff(time)))
     fs = 1.0 / dt if dt > 0 else 1000.0
 
+    # Infer units from column names
+    channel_units = []
+    for c in other_cols:
+        lc = c.lower()
+        if "ma" in lc or "_ma" in lc:
+            channel_units.append("mA")
+        elif "pa" in lc:
+            channel_units.append("pA")
+        elif "mv" in lc:
+            channel_units.append("mV")
+        elif "current" in lc or "_im" in lc or c.lower() == "i":
+            channel_units.append("pA")
+        else:
+            channel_units.append("mV")
+
     return {
         "sampling_rate_hz": fs,
-        "sweeps_voltage": voltage[np.newaxis, :],
-        "sweeps_current": current[np.newaxis, :],
+        "sweeps": sweeps,
         "time_s": time,
-        "voltage_units": "mV",
-        "current_units": "pA",
+        "channel_names": other_cols,
+        "channel_units": channel_units,
         "source_format": "CSV",
-        "abf_protocol": "",
+        "protocol": "",
     }
 
 
@@ -118,29 +119,12 @@ def _read_csv(path: Path) -> dict:
 def preprocess(
     input_path: Path,
     output_dir: Path,
-    lowpass_hz: float = 5000.0,
+    lowpass_hz: float | None = 5000.0,
     notch_hz: float | None = 50.0,
-    apply_baseline: bool = True,
+    apply_baseline: bool = False,   # off by default — destroys absolute Vm
     baseline_samples: int = 500,
 ) -> Path:
-    """
-    Preprocess a single patch-clamp recording file.
-
-    Parameters
-    ----------
-    input_path   : path to the raw ABF or CSV file
-    output_dir   : directory where the HDF5 output is written
-    lowpass_hz   : low-pass filter cutoff in Hz (None = skip)
-    notch_hz     : notch filter frequency in Hz (None = skip)
-    apply_baseline : subtract pre-sweep baseline
-    baseline_samples : number of samples to use for baseline estimation
-
-    Returns
-    -------
-    Path to the generated .h5 file
-    """
     suffix = input_path.suffix.lower()
-
     if suffix == ".abf":
         raw = _read_abf(input_path)
     elif suffix == ".csv":
@@ -149,38 +133,410 @@ def preprocess(
         raise ValueError(f"Unsupported file type: {suffix!r}. Supported: .abf, .csv")
 
     fs = raw["sampling_rate_hz"]
-    sweeps_v = raw["sweeps_voltage"].astype(np.float64)
-    sweeps_i = raw["sweeps_current"].astype(np.float64)
+    sweeps_raw = raw["sweeps"]
+    processed = sweeps_raw.copy()
 
-    processed_v = np.empty_like(sweeps_v)
-    for idx, sweep in enumerate(sweeps_v):
-        s = sweep.copy()
-        if apply_baseline:
-            s = _baseline_correct(s, baseline_samples)
-        if notch_hz is not None and fs > 2 * notch_hz:
-            s = _notch_filter(s, notch_hz, fs)
-        if lowpass_hz is not None and fs > 2 * lowpass_hz:
-            s = _butter_lowpass(s, lowpass_hz, fs)
-        processed_v[idx] = s
+    n_sweeps, n_channels, _ = sweeps_raw.shape
+    for s in range(n_sweeps):
+        for c in range(n_channels):
+            sig = processed[s, c].astype(np.float64)
+            if apply_baseline:
+                sig = _baseline_correct(sig, baseline_samples)
+            if notch_hz is not None and fs > 2 * notch_hz:
+                sig = _notch_filter(sig, notch_hz, fs)
+            if lowpass_hz is not None and fs > 2 * lowpass_hz:
+                sig = _butter_lowpass(sig, lowpass_hz, fs)
+            processed[s, c] = sig.astype(np.float32)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     job_id = uuid.uuid4().hex[:8]
-    out_path = output_dir / f"{input_path.stem}_{job_id}.h5"
+    safe_stem = input_path.stem.replace(" ", "_")
+    out_path = output_dir / f"{safe_stem}__{job_id}.h5"
 
     with h5py.File(out_path, "w") as hf:
         hf.attrs["source_file"] = input_path.name
         hf.attrs["source_format"] = raw["source_format"]
         hf.attrs["sampling_rate_hz"] = fs
-        hf.attrs["voltage_units"] = raw["voltage_units"]
-        hf.attrs["current_units"] = raw["current_units"]
-        hf.attrs["abf_protocol"] = raw.get("abf_protocol", "")
+        hf.attrs["protocol"] = raw.get("protocol", "")
+        hf.attrs["channel_names"] = json.dumps(raw["channel_names"])
+        hf.attrs["channel_units"] = json.dumps(raw["channel_units"])
         hf.attrs["lowpass_hz"] = lowpass_hz or 0
         hf.attrs["notch_hz"] = notch_hz or 0
+        hf.attrs["n_sweeps"] = n_sweeps
+        hf.attrs["n_channels"] = n_channels
 
         hf.create_dataset("time_s", data=raw["time_s"], compression="gzip")
-        hf.create_dataset("sweeps_voltage_raw", data=sweeps_v, compression="gzip")
-        hf.create_dataset("sweeps_voltage_processed", data=processed_v, compression="gzip")
-        hf.create_dataset("sweeps_current", data=sweeps_i, compression="gzip")
+        hf.create_dataset("sweeps_raw", data=sweeps_raw, compression="gzip")
+        hf.create_dataset("sweeps_processed", data=processed, compression="gzip")
 
     logger.info("Saved preprocessed recording to %s", out_path)
     return out_path
+
+
+# --------------------------------------------------------------------------- #
+# Trace discovery + read helpers used by the API
+# --------------------------------------------------------------------------- #
+
+def list_traces(processed_dir: Path) -> list[dict]:
+    """Walk the processed dir and return one entry per sweep in every HDF5 file."""
+    traces = []
+    for h5_path in sorted(processed_dir.glob("*.h5")):
+        try:
+            with h5py.File(h5_path, "r") as hf:
+                n_sweeps = int(hf.attrs.get("n_sweeps", 0))
+                source = str(hf.attrs.get("source_file", h5_path.name))
+                fs = float(hf.attrs.get("sampling_rate_hz", 0))
+                protocol = str(hf.attrs.get("protocol", ""))
+                channel_names = json.loads(str(hf.attrs.get("channel_names", "[]")))
+                channel_units = json.loads(str(hf.attrs.get("channel_units", "[]")))
+                n_samples = int(hf["time_s"].shape[0])
+                duration_s = float(hf["time_s"][-1] - hf["time_s"][0]) if n_samples else 0.0
+        except Exception as exc:
+            logger.warning("Skipping unreadable HDF5 %s: %s", h5_path, exc)
+            continue
+
+        for sweep_idx in range(n_sweeps):
+            traces.append({
+                "trace_id": f"{h5_path.stem}__sweep{sweep_idx}",
+                "source_file": source,
+                "h5_file": h5_path.name,
+                "sweep_index": sweep_idx,
+                "sampling_rate_hz": fs,
+                "duration_s": duration_s,
+                "n_samples": n_samples,
+                "protocol": protocol,
+                "channel_names": channel_names,
+                "channel_units": channel_units,
+            })
+    return traces
+
+
+def _resolve_trace(processed_dir: Path, trace_id: str) -> tuple[Path, int]:
+    if "__sweep" not in trace_id:
+        raise ValueError(f"Malformed trace_id: {trace_id}")
+    stem, sweep_str = trace_id.rsplit("__sweep", 1)
+    h5_path = processed_dir / f"{stem}.h5"
+    if not h5_path.exists():
+        raise FileNotFoundError(f"HDF5 not found for trace {trace_id}")
+    return h5_path, int(sweep_str)
+
+
+def load_trace_arrays(
+    processed_dir: Path,
+    trace_id: str,
+    max_points: int | None = 2000,
+    channel: int = 0,
+    use_processed: bool = False,   # raw by default — preserves absolute Vm
+) -> dict:
+    """Return time + signal arrays for one (sweep, channel), optionally downsampled."""
+    h5_path, sweep_idx = _resolve_trace(processed_dir, trace_id)
+    with h5py.File(h5_path, "r") as hf:
+        dset_name = "sweeps_processed" if use_processed else "sweeps_raw"
+        signal = hf[dset_name][sweep_idx, channel, :].astype(np.float32)
+        time = hf["time_s"][:].astype(np.float32)
+        channel_names = json.loads(str(hf.attrs.get("channel_names", "[]")))
+        channel_units = json.loads(str(hf.attrs.get("channel_units", "[]")))
+        fs = float(hf.attrs.get("sampling_rate_hz", 0))
+        n_channels = int(hf.attrs.get("n_channels", 1))
+
+    if max_points and signal.size > max_points:
+        stride = max(1, signal.size // max_points)
+        signal = signal[::stride]
+        time = time[::stride]
+
+    return {
+        "trace_id": trace_id,
+        "sweep_index": sweep_idx,
+        "channel_index": channel,
+        "channel_name": channel_names[channel] if channel < len(channel_names) else f"ch{channel}",
+        "channel_unit": channel_units[channel] if channel < len(channel_units) else "",
+        "channel_names": channel_names,
+        "channel_units": channel_units,
+        "n_channels": n_channels,
+        "sampling_rate_hz": fs,
+        "time": time.tolist(),
+        "signal": signal.tolist(),
+    }
+
+
+def compute_trace_details(processed_dir: Path, trace_id: str) -> dict:
+    """Placeholder per-trace stats. Real electrophysiology features come later."""
+    h5_path, sweep_idx = _resolve_trace(processed_dir, trace_id)
+    with h5py.File(h5_path, "r") as hf:
+        sweep = hf["sweeps_processed"][sweep_idx, 0, :]
+        fs = float(hf.attrs.get("sampling_rate_hz", 0))
+        sig = sweep.astype(np.float32)
+        v_min = float(np.min(sig))
+        v_max = float(np.max(sig))
+        v_mean = float(np.mean(sig))
+        v_std = float(np.std(sig))
+        n_samples = int(sig.size)
+        duration_s = n_samples / fs if fs > 0 else 0.0
+
+    return {
+        "trace_id": trace_id,
+        "summary": {
+            "min": round(v_min, 3),
+            "max": round(v_max, 3),
+            "mean": round(v_mean, 3),
+            "std": round(v_std, 3),
+            "n_samples": n_samples,
+            "duration_s": round(duration_s, 4),
+            "sampling_rate_hz": fs,
+        },
+        # Placeholder electrophysiology features — populated in a later stage.
+        "features_placeholder": {
+            "resting_membrane_potential_mV": -65.0,
+            "spike_count": 0,
+            "spike_threshold_mV": -45.0,
+            "input_resistance_MOhm": 150.0,
+            "sag_ratio": 0.85,
+            "rheobase_pA": 50.0,
+            "membrane_time_constant_ms": 22.0,
+        },
+        "notes": "Feature values are placeholders; real extraction lands with the Hugging Face model in Stage 2.",
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Cell-overview computations (STAT3-style single-cell figure)
+# --------------------------------------------------------------------------- #
+
+_AP_THRESHOLD_MV = -10.0
+_AP_MIN_SEP_MS = 2.0
+
+
+def _detect_voltage_channel(sweeps: np.ndarray) -> int:
+    """
+    Pick the channel whose grand mean lies in the typical resting-Vm range
+    (-100..0 mV) and has nonzero variance. Falls back to channel 0 if none
+    match. Channel/unit labels are unreliable in many ABFs, so we go by data.
+    """
+    n_sweeps, n_channels, _ = sweeps.shape
+    best_idx, best_dist = 0, float("inf")
+    for c in range(n_channels):
+        data = sweeps[:, c, :]
+        if float(np.std(data)) < 0.5:
+            continue
+        mean = float(np.mean(data))
+        if -100.0 <= mean <= 0.0:
+            dist = abs(mean - (-70.0))
+            if dist < best_dist:
+                best_dist, best_idx = dist, c
+    return best_idx
+
+
+def _detect_current_channel(sweeps: np.ndarray, exclude: int | None = None) -> int | None:
+    """
+    Pick the channel whose steady-state value varies most across sweeps —
+    i.e. the one carrying the current-step protocol.
+    """
+    n_sweeps, n_channels, n_samples = sweeps.shape
+    lo, hi = int(n_samples * 0.25), int(n_samples * 0.75)
+    best_idx, best_var = None, -1.0
+    for c in range(n_channels):
+        if c == exclude:
+            continue
+        steady = sweeps[:, c, lo:hi].mean(axis=1)
+        if float(np.std(sweeps[:, c, :])) < 0.5:
+            continue
+        v = float(np.std(steady))
+        if v > best_var:
+            best_var, best_idx = v, c
+    return best_idx
+
+
+def _spike_indices(v_mv: np.ndarray, fs: float, thr_mv: float = _AP_THRESHOLD_MV,
+                   min_sep_ms: float = _AP_MIN_SEP_MS) -> np.ndarray:
+    if v_mv.size < 3 or fs <= 0:
+        return np.array([], dtype=int)
+    crossings = np.where((v_mv[:-1] < thr_mv) & (v_mv[1:] >= thr_mv))[0] + 1
+    if crossings.size == 0:
+        return crossings
+    min_sep = max(1, int((min_sep_ms / 1000.0) * fs))
+    kept = [int(crossings[0])]
+    for idx in crossings[1:]:
+        if int(idx) - kept[-1] >= min_sep:
+            kept.append(int(idx))
+    return np.array(kept, dtype=int)
+
+
+def _steady_state_current(current_trace: np.ndarray) -> float:
+    n = current_trace.size
+    if n == 0:
+        return 0.0
+    lo, hi = int(n * 0.25), int(n * 0.75)
+    return float(np.mean(current_trace[lo:hi]))
+
+
+def commit_staged_hdf5(staged_path: Path, output_dir: Path, keep_sweeps: list[int]) -> Path:
+    """
+    Rewrite a staged HDF5 into output_dir keeping only the listed sweep indices.
+    Time vector and per-channel metadata are preserved verbatim.
+    """
+    if not staged_path.exists():
+        raise FileNotFoundError(f"Staged file not found: {staged_path}")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    dst = output_dir / staged_path.name
+
+    with h5py.File(staged_path, "r") as src:
+        n_total = int(src.attrs.get("n_sweeps", src["sweeps_raw"].shape[0]))
+        keep = sorted({int(i) for i in keep_sweeps if 0 <= int(i) < n_total})
+        if not keep:
+            raise ValueError("No sweeps selected to commit.")
+
+        with h5py.File(dst, "w") as out:
+            for k, v in src.attrs.items():
+                out.attrs[k] = v
+            out.attrs["n_sweeps"] = len(keep)
+            out.attrs["kept_original_indices"] = json.dumps(keep)
+            out.create_dataset("time_s", data=src["time_s"][:], compression="gzip")
+            out.create_dataset("sweeps_raw", data=src["sweeps_raw"][keep, :, :], compression="gzip")
+            out.create_dataset("sweeps_processed", data=src["sweeps_processed"][keep, :, :], compression="gzip")
+
+    logger.info("Committed %d/%d sweeps from %s → %s",
+                len(keep), n_total, staged_path.name, dst)
+    return dst
+
+
+def compute_cell_overview(processed_dir: Path, h5_filename: str,
+                          overlay_max_points: int = 800) -> dict:
+    """
+    Produce a STAT3-style overview for a single recording (one HDF5 file).
+
+    Returns per-sweep features, an FI curve, a downsampled all-sweep overlay,
+    and a cell-wide parameter table.
+    """
+    h5_path = processed_dir / h5_filename
+    if not h5_path.exists():
+        raise FileNotFoundError(f"HDF5 not found: {h5_filename}")
+
+    with h5py.File(h5_path, "r") as hf:
+        time = hf["time_s"][:].astype(np.float32)
+        sweeps = hf["sweeps_raw"][:].astype(np.float32)  # raw — keeps absolute Vm
+        fs = float(hf.attrs.get("sampling_rate_hz", 0.0))
+        protocol = str(hf.attrs.get("protocol", ""))
+        source_file = str(hf.attrs.get("source_file", h5_filename))
+        channel_names = json.loads(str(hf.attrs.get("channel_names", "[]")))
+        channel_units = json.loads(str(hf.attrs.get("channel_units", "[]")))
+
+    n_sweeps, n_channels, n_samples = sweeps.shape
+
+    v_idx = _detect_voltage_channel(sweeps)
+    i_idx = _detect_current_channel(sweeps, exclude=v_idx)
+
+    per_sweep = []
+    for s in range(n_sweeps):
+        v = sweeps[s, v_idx]
+        cur_pa = (
+            _steady_state_current(sweeps[s, i_idx])
+            if i_idx is not None
+            else float(s)
+        )
+
+        sp_idx = _spike_indices(v, fs)
+        spike_times = time[sp_idx].tolist() if sp_idx.size else []
+        isi_ms = (np.diff(time[sp_idx]) * 1000.0).tolist() if sp_idx.size >= 2 else []
+        rmp_mv = float(np.mean(v[: max(1, int(fs * 0.05))]))  # first 50 ms
+
+        per_sweep.append({
+            "sweep_idx": s,
+            "current_pA": round(cur_pa, 2),
+            "n_ap": int(sp_idx.size),
+            "spike_times_s": [round(t, 4) for t in spike_times],
+            "isi_ms": [round(x, 3) for x in isi_ms],
+            "rmp_mv": round(rmp_mv, 2),
+            "v_min_mv": round(float(np.min(v)), 2),
+            "v_max_mv": round(float(np.max(v)), 2),
+        })
+
+    # FI curve
+    fi_curve = {
+        "current_pA": [p["current_pA"] for p in per_sweep],
+        "n_ap": [p["n_ap"] for p in per_sweep],
+    }
+
+    rheobase_sweep_idx = next((p["sweep_idx"] for p in per_sweep if p["n_ap"] >= 1), None)
+    rheobase_pA = per_sweep[rheobase_sweep_idx]["current_pA"] if rheobase_sweep_idx is not None else None
+
+    no_spike_rmps = [p["rmp_mv"] for p in per_sweep if p["n_ap"] == 0]
+    rmp_cell_mv = float(np.mean(no_spike_rmps)) if no_spike_rmps else None
+
+    # AP-shape features from rheobase sweep (best-effort)
+    ap_threshold_mv = ap_amplitude_mv = ap_half_width_ms = ahp_amplitude_mv = None
+    if rheobase_sweep_idx is not None:
+        v_rheo = sweeps[rheobase_sweep_idx, v_idx]
+        sp = _spike_indices(v_rheo, fs)
+        if sp.size:
+            first = int(sp[0])
+            window = v_rheo[first: min(first + int(fs * 0.01), v_rheo.size)]
+            if window.size:
+                peak_mv = float(np.max(window))
+                ap_threshold_mv = round(float(v_rheo[first]), 2)
+                ap_amplitude_mv = round(peak_mv - ap_threshold_mv, 2)
+                half_v = (peak_mv + ap_threshold_mv) / 2.0
+                above = np.where(window >= half_v)[0]
+                if above.size >= 2:
+                    ap_half_width_ms = round((above[-1] - above[0]) / fs * 1000.0, 3)
+            tail = v_rheo[min(first + int(fs * 0.005), v_rheo.size - 1):
+                          min(first + int(fs * 0.05), v_rheo.size)]
+            if tail.size and ap_threshold_mv is not None:
+                ahp_amplitude_mv = round(float(np.min(tail)) - ap_threshold_mv, 2)
+
+    # Input resistance — slope of V over I across subthreshold sweeps
+    input_resistance_mohm = None
+    sub_pts = [(p["current_pA"], p["v_min_mv"] if p["current_pA"] < 0 else p["v_max_mv"])
+               for p in per_sweep if p["n_ap"] == 0 and p["current_pA"] != 0]
+    if len(sub_pts) >= 2:
+        xs = np.array([x for x, _ in sub_pts])
+        ys = np.array([y for _, y in sub_pts])
+        try:
+            slope = np.polyfit(xs, ys, 1)[0]   # mV per pA = GOhm
+            input_resistance_mohm = round(float(slope) * 1000.0, 1)
+        except Exception:
+            input_resistance_mohm = None
+
+    parameters = {
+        "Input Resistance (MOhm)": input_resistance_mohm,
+        "RMP (mV)": round(rmp_cell_mv, 2) if rmp_cell_mv is not None else None,
+        "Rheobase (pA)": round(rheobase_pA, 1) if rheobase_pA is not None else None,
+        "AP Threshold (mV)": ap_threshold_mv,
+        "AP Amplitude (mV)": ap_amplitude_mv,
+        "AP Half-Width (ms)": ap_half_width_ms,
+        "AHP Amplitude (mV)": ahp_amplitude_mv,
+        "Sag (mV)": None,
+        "Sweeps": n_sweeps,
+        "Protocol": protocol or "unknown",
+    }
+
+    # Downsampled overlay for plotting
+    stride = max(1, n_samples // overlay_max_points)
+    time_ds = time[::stride].astype(np.float32).tolist()
+    overlay_sweeps = [
+        {
+            "sweep_idx": s,
+            "current_pA": per_sweep[s]["current_pA"],
+            "n_ap": per_sweep[s]["n_ap"],
+            "voltage_mv": sweeps[s, v_idx, ::stride].astype(np.float32).tolist(),
+        }
+        for s in range(n_sweeps)
+    ]
+
+    return {
+        "h5_file": h5_filename,
+        "source_file": source_file,
+        "protocol": protocol,
+        "sampling_rate_hz": fs,
+        "n_sweeps": n_sweeps,
+        "voltage_channel": {"index": v_idx, "name": channel_names[v_idx], "unit": channel_units[v_idx]},
+        "current_channel": (
+            {"index": i_idx, "name": channel_names[i_idx], "unit": channel_units[i_idx]}
+            if i_idx is not None else None
+        ),
+        "per_sweep": per_sweep,
+        "fi_curve": fi_curve,
+        "rheobase_sweep_idx": rheobase_sweep_idx,
+        "parameters": parameters,
+        "overlay": {"time_s": time_ds, "sweeps": overlay_sweeps},
+    }

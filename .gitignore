@@ -1,6 +1,10 @@
-# Data directories — uploads and processed HDF5 files (not source-controlled)
+# Data directories — uploads, staging, and processed HDF5 files (not source-controlled)
 data/uploads/
+data/staging/
 data/processed/
+
+# Example patch-clamp data (researcher-provided, not source-controlled)
+temp_patch_data_paula/
 
 # Python
 __pycache__/

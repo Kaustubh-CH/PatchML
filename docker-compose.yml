@@ -11,6 +11,7 @@ services:
     environment:
       - UPLOAD_DIR=/data/uploads
       - OUTPUT_DIR=/data/processed
+      - STAGING_DIR=/data/staging
       - MAX_FILE_MB=500
     restart: unless-stopped
     healthcheck:

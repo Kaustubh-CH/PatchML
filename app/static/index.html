@@ -1,0 +1,808 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <title>PatchML — Patch Clamp Viewer</title>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+      margin: 0; background: #f4f6f8; color: #222;
+    }
+    header {
+      background: #2c3e50; color: white; padding: 16px 32px;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    header h1 { margin: 0; font-size: 1.3rem; }
+    header nav button {
+      background: #34495e; color: white; border: none; padding: 8px 16px;
+      margin-left: 8px; border-radius: 4px; cursor: pointer; font-size: 0.9rem;
+    }
+    header nav button:hover { background: #4a6377; }
+    header nav button.danger { background: #c0392b; }
+    header nav button.danger:hover { background: #962d22; }
+
+    main { padding: 24px 32px; max-width: 1500px; margin: 0 auto; }
+
+    .card {
+      background: white; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.08);
+      padding: 20px; margin-bottom: 20px;
+    }
+    .card h2 { margin: 0 0 12px 0; font-size: 1.05rem; color: #2c3e50; }
+
+    /* ---------------- upload ---------------- */
+    #dropzone {
+      border: 2px dashed #b0bec5; border-radius: 8px; padding: 32px;
+      text-align: center; color: #607d8b; cursor: pointer; transition: .15s;
+    }
+    #dropzone.drag { border-color: #2980b9; background: #e3f2fd; color: #1565c0; }
+    #dropzone input { display: none; }
+    #uploadStatus { margin-top: 12px; font-size: 0.9rem; color: #555; }
+    #jobList { margin-top: 12px; font-size: 0.85rem; }
+    #jobList .row { display: flex; gap: 12px; padding: 4px 0; border-bottom: 1px solid #eee; }
+    #jobList .row:last-child { border-bottom: none; }
+    .pill {
+      padding: 2px 8px; border-radius: 10px; font-size: 0.75rem;
+      font-weight: 600; text-transform: uppercase;
+    }
+    .pill.pending    { background: #fff3cd; color: #856404; }
+    .pill.processing { background: #d1ecf1; color: #0c5460; }
+    .pill.done       { background: #d4edda; color: #155724; }
+    .pill.failed     { background: #f8d7da; color: #721c24; }
+
+    /* ---------------- file card (one per recording) ---------------- */
+    .file-card {
+      background: white; border: 1px solid #e0e0e0; border-radius: 8px;
+      padding: 14px 16px; margin-bottom: 18px;
+    }
+    .file-card.staging { border-color: #f39c12; background: #fffaf0; }
+    .file-card.saved   { border-color: #cfd8dc; }
+
+    .file-card-header {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 12px; margin-bottom: 10px;
+    }
+    .file-card-header .title { font-weight: 600; color: #2c3e50; font-size: 1rem; }
+    .file-card-header .sub { font-size: 0.78rem; color: #7f8c8d; margin-top: 2px; }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 10px;
+      font-size: 0.7rem; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.4px; margin-left: 6px;
+    }
+    .badge.pending { background: #fde6c4; color: #8a5a00; }
+    .badge.saved   { background: #d4edda; color: #155724; }
+    .file-card-actions button {
+      border: none; padding: 8px 14px; border-radius: 4px; cursor: pointer;
+      font-size: 0.85rem; margin-left: 6px;
+    }
+    .btn-save    { background: #27ae60; color: white; }
+    .btn-save:hover  { background: #1e8449; }
+    .btn-save:disabled { background: #95a5a6; cursor: not-allowed; }
+    .btn-discard-file { background: #c0392b; color: white; }
+    .btn-discard-file:hover { background: #962d22; }
+
+    .file-overlay-panel {
+      border: 1px solid #e0e0e0; border-radius: 4px; padding: 8px; margin-bottom: 12px;
+      background: #fcfcfc;
+    }
+    .file-overlay-panel h3 {
+      margin: 0 0 4px 0; font-size: 0.8rem; color: #455a64;
+      text-transform: uppercase; letter-spacing: 0.4px;
+    }
+    .file-overlay-plot { width: 100%; height: 280px; }
+
+    /* ---------------- sweep rows ---------------- */
+    .sweep-list { display: flex; flex-direction: column; gap: 4px; }
+    .sweep-row {
+      display: grid; grid-template-columns: 1fr 260px 36px;
+      gap: 12px; align-items: center;
+      padding: 8px 12px; background: white;
+      border: 1px solid #e0e0e0; border-radius: 6px;
+      cursor: pointer; transition: .12s;
+    }
+    .sweep-row:hover { border-color: #2980b9; background: #f8fbfd; }
+    .sweep-row.expanded {
+      border-color: #2980b9; background: #f0f8ff;
+      border-bottom-left-radius: 0; border-bottom-right-radius: 0;
+    }
+    .sweep-row.discarded {
+      opacity: 0.45; background: #f7f7f7;
+    }
+    .sweep-row.discarded .label::after {
+      content: " (discarded)"; color: #c0392b; font-weight: normal; font-size: 0.72rem;
+    }
+    .sweep-row .spark svg { display: block; width: 100%; height: 56px; }
+    .sweep-row .info { font-size: 0.85rem; color: #455a64; }
+    .sweep-row .info .label { font-weight: 600; color: #263238; }
+    .sweep-row .info .sub { color: #78909c; font-size: 0.74rem; }
+    .sweep-row .chevron {
+      text-align: center; font-size: 1.4rem; color: #90a4ae; transition: transform .2s;
+    }
+    .sweep-row.expanded .chevron { transform: rotate(90deg); color: #2980b9; }
+
+    /* ---------------- expanded panel ---------------- */
+    .sweep-expanded-panel {
+      background: white; border: 1px solid #2980b9; border-top: none;
+      border-radius: 0 0 6px 6px; padding: 16px;
+      animation: slideDown .2s ease-out;
+    }
+    @keyframes slideDown {
+      from { opacity: 0; transform: translateY(-8px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    .expanded-actions {
+      display: flex; justify-content: flex-end; margin-bottom: 10px; gap: 8px;
+    }
+    .btn-discard-sweep {
+      background: #fff; border: 1px solid #e74c3c; color: #e74c3c;
+      padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 0.85rem;
+    }
+    .btn-discard-sweep:hover { background: #fdecea; }
+    .btn-restore-sweep {
+      background: #fff; border: 1px solid #27ae60; color: #27ae60;
+      padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 0.85rem;
+    }
+    .btn-restore-sweep:hover { background: #eafaf1; }
+
+    .overview-grid {
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      grid-template-areas:
+        "sweep     params"
+        "overlay   fi"
+        "isi       channels";
+      gap: 14px;
+    }
+    @media (max-width: 1000px) {
+      .overview-grid {
+        grid-template-columns: 1fr;
+        grid-template-areas: "sweep" "params" "overlay" "fi" "isi" "channels";
+      }
+    }
+    .panel-sweep    { grid-area: sweep;    }
+    .panel-overlay  { grid-area: overlay;  }
+    .panel-fi       { grid-area: fi;       }
+    .panel-isi      { grid-area: isi;      }
+    .panel-channels { grid-area: channels; }
+    .panel-params   { grid-area: params;   }
+
+    .panel {
+      border: 1px solid #e0e0e0; border-radius: 4px; padding: 8px; background: #fcfcfc;
+    }
+    .panel h3 {
+      margin: 0 0 4px 0; font-size: 0.85rem; color: #455a64;
+      text-transform: uppercase; letter-spacing: 0.5px;
+    }
+    .plot-area { width: 100%; height: 240px; }
+    .plot-area.tall { height: 300px; }
+
+    .params-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    .params-table td { padding: 6px 8px; border-bottom: 1px solid #eee; }
+    .params-table td:first-child { color: #607d8b; }
+    .params-table td:last-child  { text-align: right; font-weight: 600; color: #263238; font-variant-numeric: tabular-nums; }
+    .channel-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
+    .channel-buttons button {
+      background: #eceff1; border: none; padding: 6px 10px; border-radius: 4px;
+      cursor: pointer; font-size: 0.8rem;
+    }
+    .channel-buttons button.active { background: #2980b9; color: white; }
+    .empty { text-align: center; padding: 40px; color: #90a4ae; }
+    .note { font-size: 0.75rem; color: #90a4ae; margin-top: 4px; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>PatchML — Patch Clamp Viewer</h1>
+  <nav>
+    <button onclick="refreshAll()">Refresh</button>
+    <button onclick="clearAll()" class="danger">Clear all data</button>
+    <button onclick="window.open('/docs','_blank')">API</button>
+  </nav>
+</header>
+
+<main>
+
+  <section class="card">
+    <h2>1 · Upload patch clamp files</h2>
+    <label id="dropzone">
+      <input type="file" id="fileInput" multiple accept=".abf,.csv"/>
+      <div><strong>Click to select files</strong> or drag &amp; drop here</div>
+      <div style="font-size:0.85rem;margin-top:4px;">.abf or .csv · multiple files allowed</div>
+    </label>
+    <div id="uploadStatus"></div>
+    <div id="jobList"></div>
+  </section>
+
+  <section class="card">
+    <h2>2 · Voltage traces <span id="fileCount" style="font-weight:normal;color:#90a4ae;font-size:0.85rem;"></span></h2>
+    <div id="fileList"><div class="empty">No files yet — upload above to get started.</div></div>
+  </section>
+
+</main>
+
+<script>
+// =========================================================================== //
+// State
+// =========================================================================== //
+// fileState[h5] = {
+//   mode: 'staging' | 'saved',
+//   overview: {...},                      // cached overview JSON
+//   discardedSet: Set<int>,               // sweep indices marked discarded (staging only)
+//   expandedSweep: int | null,            // currently expanded sweep
+//   selectedChannel: int,                 // channel for sweep plot
+// }
+const fileState = {};
+
+// =========================================================================== //
+// Upload
+// =========================================================================== //
+const dz = document.getElementById('dropzone');
+const fileInput = document.getElementById('fileInput');
+
+fileInput.addEventListener('change', e => uploadFiles(e.target.files));
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('drag'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+dz.addEventListener('drop', e => {
+  e.preventDefault(); dz.classList.remove('drag');
+  uploadFiles(e.dataTransfer.files);
+});
+
+async function uploadFiles(fileList) {
+  if (!fileList || !fileList.length) return;
+  const fd = new FormData();
+  for (const f of fileList) fd.append('files', f);
+  document.getElementById('uploadStatus').textContent =
+    `Uploading ${fileList.length} file(s)…`;
+  try {
+    const r = await fetch('/upload', { method: 'POST', body: fd });
+    const j = await r.json();
+    document.getElementById('uploadStatus').textContent =
+      `Accepted ${j.accepted.length}, skipped ${j.skipped.length}.`;
+    pollJobs();
+  } catch (err) {
+    document.getElementById('uploadStatus').textContent = 'Upload failed: ' + err;
+  }
+}
+
+// =========================================================================== //
+// Job polling
+// =========================================================================== //
+let pollTimer = null;
+async function pollJobs() {
+  if (pollTimer) clearInterval(pollTimer);
+  await renderJobs();
+  pollTimer = setInterval(async () => {
+    const allDone = await renderJobs();
+    if (allDone) {
+      clearInterval(pollTimer); pollTimer = null;
+      await loadAllFiles();
+    }
+  }, 1000);
+}
+
+async function renderJobs() {
+  const jobs = await (await fetch('/jobs')).json();
+  const target = document.getElementById('jobList');
+  if (!jobs.length) { target.innerHTML = ''; return true; }
+  target.innerHTML = jobs.map(j => `
+    <div class="row">
+      <span class="pill ${j.status}">${j.status}</span>
+      <span style="flex:1;">${escapeHtml(j.original_filename)}</span>
+      <span style="color:#999;font-size:0.8rem;">${j.error ? escapeHtml(j.error) : ''}</span>
+    </div>`).join('');
+  return jobs.every(j => j.status === 'done' || j.status === 'failed');
+}
+
+// =========================================================================== //
+// File listing — combined staging + saved
+// =========================================================================== //
+async function loadAllFiles() {
+  const [staging, saved] = await Promise.all([
+    fetch('/staging/files').then(r => r.json()),
+    fetch('/files').then(r => r.json()),
+  ]);
+
+  const desired = new Set([
+    ...(staging.files || []).map(f => `staging:${f}`),
+    ...(saved.files || []).map(f => `saved:${f}`),
+  ]);
+
+  // Drop state for files that no longer exist
+  for (const key of Object.keys(fileState)) {
+    if (!desired.has(key)) delete fileState[key];
+  }
+
+  // Initialise state for new files
+  await Promise.all([
+    ...(staging.files || []).map(f => initFile(f, 'staging')),
+    ...(saved.files || []).map(f => initFile(f, 'saved')),
+  ]);
+
+  renderFileList();
+}
+
+async function initFile(h5, mode) {
+  const key = `${mode}:${h5}`;
+  if (fileState[key]) return;
+  const url = mode === 'staging'
+    ? `/staging/files/${encodeURIComponent(h5)}/overview`
+    : `/files/${encodeURIComponent(h5)}/overview`;
+  const overview = await fetch(url).then(r => r.json());
+  fileState[key] = {
+    mode, h5, overview,
+    discardedSet: new Set(),
+    expandedSweep: null,
+    selectedChannel: overview.voltage_channel?.index ?? 0,
+  };
+}
+
+function renderFileList() {
+  const target = document.getElementById('fileList');
+  const count  = document.getElementById('fileCount');
+  const keys = Object.keys(fileState);
+  count.textContent = keys.length ? `(${keys.length} file${keys.length === 1 ? '' : 's'})` : '';
+  if (!keys.length) {
+    target.innerHTML = '<div class="empty">No files yet — upload above to get started.</div>';
+    return;
+  }
+  // Staging files first (pending review), then saved
+  keys.sort((a, b) => {
+    if (a.startsWith('staging:') && b.startsWith('saved:')) return -1;
+    if (a.startsWith('saved:') && b.startsWith('staging:')) return 1;
+    return a.localeCompare(b);
+  });
+  target.innerHTML = '';
+  for (const key of keys) target.appendChild(renderFileCard(key));
+  for (const key of keys) {
+    drawFileOverlay(key);
+    fillFileSparklines(key);
+  }
+}
+
+function renderFileCard(key) {
+  const st = fileState[key];
+  const ov = st.overview;
+  const isStaging = st.mode === 'staging';
+  const kept = ov.n_sweeps - st.discardedSet.size;
+
+  const card = document.createElement('div');
+  card.className = `file-card ${isStaging ? 'staging' : 'saved'}`;
+  card.id = `card-${cssId(key)}`;
+  card.innerHTML = `
+    <div class="file-card-header">
+      <div>
+        <div class="title">
+          ${escapeHtml(ov.source_file)}
+          <span class="badge ${isStaging ? 'pending' : 'saved'}">
+            ${isStaging ? 'Pending review' : 'Saved'}
+          </span>
+        </div>
+        <div class="sub">
+          ${ov.n_sweeps} sweep${ov.n_sweeps === 1 ? '' : 's'} · ${escapeHtml(ov.protocol || 'unknown protocol')}
+          · voltage = ${escapeHtml(ov.voltage_channel.name)}
+        </div>
+      </div>
+      <div class="file-card-actions">
+        ${isStaging ? `
+          <button class="btn-discard-file" onclick="discardFile('${jsAttr(key)}')">Discard file</button>
+          <button class="btn-save" id="save-${cssId(key)}" onclick="saveFile('${jsAttr(key)}')">
+            Save (${kept} of ${ov.n_sweeps})
+          </button>` : ''}
+      </div>
+    </div>
+
+    <div class="file-overlay-panel">
+      <h3>Overlay — all ${isStaging ? 'kept ' : ''}sweeps <span id="ovlcount-${cssId(key)}" style="color:#7f8c8d;font-weight:normal;text-transform:none;letter-spacing:0;"></span></h3>
+      <div class="file-overlay-plot" id="overlay-${cssId(key)}"></div>
+    </div>
+
+    <div class="sweep-list" id="sweeps-${cssId(key)}">
+      ${ov.per_sweep.map(p => renderSweepRow(key, p)).join('')}
+    </div>
+  `;
+
+  // Attach click handlers
+  card.querySelectorAll('.sweep-row').forEach(row => {
+    row.addEventListener('click', () => toggleExpand(key, parseInt(row.dataset.sweep)));
+  });
+  return card;
+}
+
+function renderSweepRow(key, p) {
+  const st = fileState[key];
+  const discarded = st.discardedSet.has(p.sweep_idx);
+  return `
+    <div class="sweep-row ${discarded ? 'discarded' : ''}"
+         data-sweep="${p.sweep_idx}" id="row-${cssId(key)}-${p.sweep_idx}">
+      <div class="info">
+        <div class="label">Sweep ${p.sweep_idx}</div>
+        <div class="sub">I=${p.current_pA} pA · APs=${p.n_ap} · RMP=${p.rmp_mv} mV · Vmin=${p.v_min_mv} · Vmax=${p.v_max_mv}</div>
+      </div>
+      <div class="spark" id="spark-${cssId(key)}-${p.sweep_idx}"></div>
+      <div class="chevron">›</div>
+    </div>
+  `;
+}
+
+function fillFileSparklines(key) {
+  const st = fileState[key];
+  for (const s of st.overview.overlay.sweeps) {
+    renderSparkline(`spark-${cssId(key)}-${s.sweep_idx}`, s.voltage_mv, 800, 56);
+  }
+}
+
+function drawFileOverlay(key) {
+  const st = fileState[key];
+  const ov = st.overview;
+  const isStaging = st.mode === 'staging';
+  const kept = ov.n_sweeps - st.discardedSet.size;
+  const countEl = document.getElementById(`ovlcount-${cssId(key)}`);
+  if (countEl) {
+    countEl.textContent = isStaging
+      ? `(${kept} of ${ov.n_sweeps})`
+      : `(${ov.n_sweeps})`;
+  }
+  const t = ov.overlay.time_s;
+  const palette = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd',
+                   '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf'];
+  const traces = ov.overlay.sweeps
+    .filter(s => !st.discardedSet.has(s.sweep_idx))
+    .map((s, i) => ({
+      x: t, y: s.voltage_mv, mode: 'lines',
+      line: { color: palette[i % palette.length], width: 0.8 },
+      name: `sweep ${s.sweep_idx} · ${s.current_pA} pA`,
+      hovertemplate: `sweep ${s.sweep_idx} · ${s.current_pA} pA · %{y:.1f}<extra></extra>`,
+    }));
+  Plotly.react(`overlay-${cssId(key)}`, traces, {
+    margin: { l: 50, r: 10, t: 6, b: 36 },
+    xaxis: { title: 'time (s)' },
+    yaxis: { title: `voltage (${ov.voltage_channel.unit})` },
+    showlegend: false,
+    hovermode: 'closest',
+  }, { responsive: true, displaylogo: false });
+}
+
+// =========================================================================== //
+// Per-sweep expand / collapse
+// =========================================================================== //
+async function toggleExpand(key, sweepIdx) {
+  const st = fileState[key];
+  if (st.expandedSweep === sweepIdx) {
+    collapseSweep(key);
+    return;
+  }
+  // Collapse any other expanded sweep in any file
+  for (const k of Object.keys(fileState)) collapseSweep(k);
+  st.expandedSweep = sweepIdx;
+
+  const row = document.getElementById(`row-${cssId(key)}-${sweepIdx}`);
+  row.classList.add('expanded');
+
+  const panel = document.createElement('div');
+  panel.className = 'sweep-expanded-panel';
+  panel.id = `xpanel-${cssId(key)}-${sweepIdx}`;
+  panel.innerHTML = `<div class="empty">Loading sweep details…</div>`;
+  row.insertAdjacentElement('afterend', panel);
+
+  await renderExpandedPanel(key, sweepIdx, panel);
+}
+
+function collapseSweep(key) {
+  const st = fileState[key];
+  if (st.expandedSweep === null) return;
+  const sweepIdx = st.expandedSweep;
+  const row = document.getElementById(`row-${cssId(key)}-${sweepIdx}`);
+  if (row) row.classList.remove('expanded');
+  const panel = document.getElementById(`xpanel-${cssId(key)}-${sweepIdx}`);
+  if (panel) {
+    panel.querySelectorAll('.plot-area').forEach(div => { try { Plotly.purge(div); } catch (_) {} });
+    panel.remove();
+  }
+  st.expandedSweep = null;
+}
+
+async function renderExpandedPanel(key, sweepIdx, panel) {
+  const st = fileState[key];
+  const ov = st.overview;
+  const isStaging = st.mode === 'staging';
+  const channel = st.selectedChannel;
+
+  // Fetch this sweep's full data (from staging or saved store)
+  // The trace_id matches HDF5 stem; both staging and saved endpoints share format
+  const stem = ov.h5_file.replace(/\.h5$/, '');
+  const traceId = `${stem}__sweep${sweepIdx}`;
+  const dataUrl = isStaging
+    ? `/staging/traces/${encodeURIComponent(traceId)}/data`
+    : `/traces/${encodeURIComponent(traceId)}/data`;
+  const traceData = await fetch(`${dataUrl}?max_points=3000&channel=${channel}`).then(r => r.json());
+
+  const discarded = st.discardedSet.has(sweepIdx);
+  const sweepStats = ov.per_sweep.find(p => p.sweep_idx === sweepIdx);
+
+  panel.innerHTML = `
+    ${isStaging ? `
+      <div class="expanded-actions">
+        ${discarded
+          ? `<button class="btn-restore-sweep" onclick="setDiscard('${jsAttr(key)}', ${sweepIdx}, false)">↺ Restore sweep</button>`
+          : `<button class="btn-discard-sweep" onclick="setDiscard('${jsAttr(key)}', ${sweepIdx}, true)">✕ Discard this sweep</button>`}
+      </div>` : ''}
+
+    <div class="overview-grid">
+      <div class="panel panel-sweep">
+        <h3>Sweep ${sweepIdx} — ${escapeHtml(traceData.channel_name)} (${escapeHtml(traceData.channel_unit)})${discarded ? ' · DISCARDED' : ''}</h3>
+        <div class="plot-area tall" id="plot-sweep-${cssId(key)}-${sweepIdx}"></div>
+      </div>
+
+      <div class="panel panel-params">
+        <h3>Cell parameters</h3>
+        <table class="params-table">
+          ${Object.entries(ov.parameters).map(([k, v]) =>
+            `<tr><td>${escapeHtml(k)}</td><td>${formatVal(v)}</td></tr>`).join('')}
+        </table>
+        <div class="note">
+          ${ov.rheobase_sweep_idx !== null
+            ? `Rheobase sweep #${ov.rheobase_sweep_idx} (${ov.parameters['Rheobase (pA)']} pA)`
+            : 'No rheobase detected (no sweep with ≥1 AP)'}
+          ${isStaging ? '<br/>Parameters reflect all sweeps; on Save they\'re recomputed from the kept subset.' : ''}
+        </div>
+      </div>
+
+      <div class="panel panel-overlay">
+        <h3>All sweeps overlay (${ov.n_sweeps} sweeps)</h3>
+        <div class="plot-area" id="plot-overlay-${cssId(key)}-${sweepIdx}"></div>
+      </div>
+
+      <div class="panel panel-fi">
+        <h3>FI curve — APs vs current</h3>
+        <div class="plot-area" id="plot-fi-${cssId(key)}-${sweepIdx}"></div>
+      </div>
+
+      <div class="panel panel-isi">
+        <h3>Inter-spike interval — sweep ${sweepIdx}</h3>
+        <div class="plot-area" id="plot-isi-${cssId(key)}-${sweepIdx}"></div>
+      </div>
+
+      <div class="panel panel-channels">
+        <h3>Channels</h3>
+        <div class="channel-buttons">
+          ${traceData.channel_names.map((n, i) =>
+            `<button data-ch="${i}" class="${i === channel ? 'active' : ''}">
+               ${escapeHtml(n)} (${escapeHtml(traceData.channel_units[i] || '')})
+             </button>`).join('')}
+        </div>
+        <div class="note" style="margin-top:8px;">
+          Voltage channel detected: <strong>${escapeHtml(ov.voltage_channel.name)}</strong><br/>
+          Current channel: ${ov.current_channel
+            ? `<strong>${escapeHtml(ov.current_channel.name)}</strong>`
+            : '<em>not found</em>'}
+        </div>
+      </div>
+    </div>
+  `;
+
+  panel.querySelectorAll('.channel-buttons button').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const ch = parseInt(btn.dataset.ch);
+      st.selectedChannel = ch;
+      panel.querySelectorAll('.channel-buttons button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const d = await fetch(`${dataUrl}?max_points=3000&channel=${ch}`).then(r => r.json());
+      drawSweepPlot(`plot-sweep-${cssId(key)}-${sweepIdx}`, d);
+      panel.querySelector('.panel-sweep h3').textContent =
+        `Sweep ${sweepIdx} — ${d.channel_name} (${d.channel_unit})${discarded ? ' · DISCARDED' : ''}`;
+    });
+  });
+  // Stop the click from bubbling up to the parent row (which would collapse the panel)
+  panel.addEventListener('click', e => e.stopPropagation());
+
+  drawSweepPlot(`plot-sweep-${cssId(key)}-${sweepIdx}`, traceData);
+  drawOverlayPlot(`plot-overlay-${cssId(key)}-${sweepIdx}`, ov);
+  drawFiPlot(`plot-fi-${cssId(key)}-${sweepIdx}`, ov);
+  drawIsiPlot(`plot-isi-${cssId(key)}-${sweepIdx}`, ov, sweepIdx);
+
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+// =========================================================================== //
+// Discard / restore / save / discard file
+// =========================================================================== //
+function setDiscard(key, sweepIdx, discarded) {
+  const st = fileState[key];
+  if (discarded) st.discardedSet.add(sweepIdx);
+  else st.discardedSet.delete(sweepIdx);
+
+  // Update row look
+  const row = document.getElementById(`row-${cssId(key)}-${sweepIdx}`);
+  if (row) row.classList.toggle('discarded', discarded);
+
+  // Swap button in expanded panel
+  const panel = document.getElementById(`xpanel-${cssId(key)}-${sweepIdx}`);
+  if (panel) {
+    const actions = panel.querySelector('.expanded-actions');
+    if (actions) {
+      actions.innerHTML = discarded
+        ? `<button class="btn-restore-sweep" onclick="setDiscard('${jsAttr(key)}', ${sweepIdx}, false)">↺ Restore sweep</button>`
+        : `<button class="btn-discard-sweep" onclick="setDiscard('${jsAttr(key)}', ${sweepIdx}, true)">✕ Discard this sweep</button>`;
+    }
+    const h = panel.querySelector('.panel-sweep h3');
+    if (h) {
+      const base = h.textContent.replace(/ · DISCARDED$/, '');
+      h.textContent = discarded ? `${base} · DISCARDED` : base;
+    }
+  }
+
+  // Update overlay + Save-button label
+  drawFileOverlay(key);
+  const saveBtn = document.getElementById(`save-${cssId(key)}`);
+  if (saveBtn) {
+    const ov = st.overview;
+    const kept = ov.n_sweeps - st.discardedSet.size;
+    saveBtn.textContent = `Save (${kept} of ${ov.n_sweeps})`;
+    saveBtn.disabled = kept === 0;
+  }
+}
+
+async function saveFile(key) {
+  const st = fileState[key];
+  const ov = st.overview;
+  const keep = ov.per_sweep
+    .filter(p => !st.discardedSet.has(p.sweep_idx))
+    .map(p => p.sweep_idx);
+  if (!keep.length) {
+    alert('At least one sweep must remain enabled to save.');
+    return;
+  }
+  const r = await fetch(`/staging/files/${encodeURIComponent(ov.h5_file)}/commit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keep_sweeps: keep }),
+  });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({ detail: r.statusText }));
+    alert(`Save failed: ${err.detail}`);
+    return;
+  }
+  delete fileState[key];
+  await loadAllFiles();
+}
+
+async function discardFile(key) {
+  const st = fileState[key];
+  if (!confirm(`Discard ${st.overview.source_file}? The HDF5 will be deleted without saving.`)) return;
+  await fetch(`/staging/files/${encodeURIComponent(st.overview.h5_file)}`, { method: 'DELETE' });
+  delete fileState[key];
+  await loadAllFiles();
+}
+
+// =========================================================================== //
+// Plotly renderers
+// =========================================================================== //
+function renderSparkline(containerId, data, width = 800, height = 56) {
+  const el = document.getElementById(containerId);
+  if (!el || !data || !data.length) return;
+  const w = width, h = height, pad = 2;
+  let min = Infinity, max = -Infinity;
+  for (const v of data) { if (v < min) min = v; if (v > max) max = v; }
+  const span = max - min || 1;
+  const stepX = (w - 2 * pad) / (data.length - 1);
+  const pts = data.map((v, i) => {
+    const x = pad + i * stepX;
+    const y = h - pad - ((v - min) / span) * (h - 2 * pad);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  el.innerHTML = `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+    <polyline points="${pts}" fill="none" stroke="#2980b9" stroke-width="1"/>
+  </svg>`;
+}
+
+function drawSweepPlot(divId, d) {
+  Plotly.newPlot(divId, [{
+    x: d.time, y: d.signal, mode: 'lines',
+    line: { color: '#2980b9', width: 1.2 },
+    name: d.channel_name,
+  }], {
+    margin: { l: 50, r: 10, t: 6, b: 36 },
+    xaxis: { title: 'time (s)' },
+    yaxis: { title: `${d.channel_name} (${d.channel_unit})` },
+    hovermode: 'x unified',
+    showlegend: false,
+  }, { responsive: true, displaylogo: false });
+}
+
+function drawOverlayPlot(divId, overview) {
+  const t = overview.overlay.time_s;
+  const palette = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd',
+                   '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf'];
+  const traces = overview.overlay.sweeps.map((s, i) => ({
+    x: t, y: s.voltage_mv, mode: 'lines',
+    line: { color: palette[i % palette.length], width: 0.8 },
+    name: `${s.current_pA} pA`,
+    hovertemplate: `sweep ${s.sweep_idx} · ${s.current_pA} pA · %{y:.1f}<extra></extra>`,
+  }));
+  Plotly.newPlot(divId, traces, {
+    margin: { l: 50, r: 10, t: 6, b: 36 },
+    xaxis: { title: 'time (s)' },
+    yaxis: { title: `voltage (${overview.voltage_channel.unit})` },
+    showlegend: false,
+    hovermode: 'closest',
+  }, { responsive: true, displaylogo: false });
+}
+
+function drawFiPlot(divId, overview) {
+  const pairs = overview.fi_curve.current_pA
+    .map((c, i) => [c, overview.fi_curve.n_ap[i]])
+    .sort((a, b) => a[0] - b[0]);
+  Plotly.newPlot(divId, [{
+    x: pairs.map(p => p[0]), y: pairs.map(p => p[1]),
+    mode: 'lines+markers',
+    line: { color: '#7f3c8d', width: 1.6 },
+    marker: { color: '#7f3c8d', size: 6 },
+  }], {
+    margin: { l: 50, r: 10, t: 6, b: 36 },
+    xaxis: { title: 'current step (pA)' },
+    yaxis: { title: 'number of APs' },
+    showlegend: false,
+  }, { responsive: true, displaylogo: false });
+}
+
+function drawIsiPlot(divId, overview, sweepIdx) {
+  const sweep = overview.per_sweep.find(p => p.sweep_idx === sweepIdx);
+  if (!sweep || sweep.isi_ms.length === 0) {
+    document.getElementById(divId).innerHTML =
+      `<div class="empty" style="padding:60px;">No ISI — sweep has &lt; 2 spikes</div>`;
+    return;
+  }
+  const idx = sweep.isi_ms.map((_, i) => i + 2);
+  Plotly.newPlot(divId, [{
+    x: idx, y: sweep.isi_ms, mode: 'lines+markers',
+    line: { color: '#e74c3c', width: 1.4 },
+    marker: { size: 6 },
+  }], {
+    margin: { l: 50, r: 10, t: 6, b: 36 },
+    xaxis: { title: 'AP index (n)' },
+    yaxis: { title: 'ISI (ms)' },
+    showlegend: false,
+  }, { responsive: true, displaylogo: false });
+}
+
+// =========================================================================== //
+// Misc
+// =========================================================================== //
+async function refreshAll() {
+  for (const k of Object.keys(fileState)) delete fileState[k];
+  await Promise.all([renderJobs(), loadAllFiles()]);
+}
+
+async function clearAll() {
+  if (!confirm('Delete every staged + saved HDF5? This cannot be undone.')) return;
+  await fetch('/traces', { method: 'DELETE' });
+  for (const k of Object.keys(fileState)) delete fileState[k];
+  await refreshAll();
+  document.getElementById('jobList').innerHTML = '';
+  document.getElementById('uploadStatus').textContent = '';
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+function escapeAttr(s) { return escapeHtml(s); }
+function jsAttr(s) { return String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"); }
+function cssId(s) { return s.replace(/[^a-zA-Z0-9_-]/g, '_'); }
+function formatVal(v) {
+  if (v === null || v === undefined) return '<span style="color:#bbb;">—</span>';
+  if (typeof v === 'number') return v.toString();
+  return escapeHtml(String(v));
+}
+
+// initial load
+loadAllFiles();
+renderJobs();
+</script>
+</body>
+</html>
