@@ -230,8 +230,45 @@ def load_trace_arrays(
 ) -> dict:
     """Return time + signal arrays for one (sweep, channel), optionally downsampled."""
     h5_path, sweep_idx = _resolve_trace(processed_dir, trace_id)
+    return _load_sweep(h5_path, sweep_idx, trace_id, max_points, channel, use_processed)
+
+
+def load_sweep_arrays(
+    base_dir: Path,
+    rel_path: str,
+    sweep_idx: int,
+    max_points: int | None = 2000,
+    channel: int = 0,
+    use_processed: bool = False,
+) -> dict:
+    """
+    Same payload as load_trace_arrays(), addressed by relative file path +
+    sweep index instead of a trace_id. Used by the library (Processed tab),
+    where a file may live in a subdirectory and the "<stem>__sweep<N>" id
+    scheme would be ambiguous.
+    """
+    h5_path = _safe_rel_h5(base_dir, rel_path)
+    if not h5_path.exists():
+        raise FileNotFoundError(f"HDF5 not found: {rel_path}")
+    trace_id = f"{Path(rel_path).stem}__sweep{sweep_idx}"
+    return _load_sweep(h5_path, int(sweep_idx), trace_id, max_points, channel, use_processed)
+
+
+def _load_sweep(
+    h5_path: Path,
+    sweep_idx: int,
+    trace_id: str,
+    max_points: int | None,
+    channel: int,
+    use_processed: bool,
+) -> dict:
     with h5py.File(h5_path, "r") as hf:
         dset_name = "sweeps_processed" if use_processed else "sweeps_raw"
+        n_sw, n_ch, _ = hf[dset_name].shape
+        if not 0 <= sweep_idx < n_sw:
+            raise ValueError(f"Sweep {sweep_idx} out of range (file has {n_sw}).")
+        if not 0 <= channel < n_ch:
+            raise ValueError(f"Channel {channel} out of range (file has {n_ch}).")
         signal = hf[dset_name][sweep_idx, channel, :].astype(np.float32)
         time = hf["time_s"][:].astype(np.float32)
         channel_names = json.loads(str(hf.attrs.get("channel_names", "[]")))
@@ -552,7 +589,9 @@ def compute_cell_overview(processed_dir: Path, h5_filename: str,
     Returns per-sweep features, an FI curve, a downsampled all-sweep overlay,
     and a cell-wide parameter table.
     """
-    h5_path = processed_dir / h5_filename
+    # h5_filename may be a path relative to processed_dir (library files live in
+    # subdirectories); _safe_rel_h5 rejects anything escaping the root.
+    h5_path = _safe_rel_h5(processed_dir, h5_filename)
     if not h5_path.exists():
         raise FileNotFoundError(f"HDF5 not found: {h5_filename}")
 
@@ -690,3 +729,225 @@ def compute_cell_overview(processed_dir: Path, h5_filename: str,
         "parameters": parameters,
         "overlay": {"time_s": time_ds, "sweeps": overlay_sweeps},
     }
+
+
+# --------------------------------------------------------------------------- #
+# Library management — the committed HDF5s under OUTPUT_DIR
+#
+# The library is browsed RECURSIVELY, so a file is identified by its path
+# relative to OUTPUT_DIR ("paula/2025_11/cell1.h5"), not by a bare filename.
+# Every entry point below runs that relative path through _safe_rel_h5().
+# --------------------------------------------------------------------------- #
+
+def _safe_rel_h5(base_dir: Path, rel_path: str) -> Path:
+    """
+    Resolve `base_dir / rel_path` for a user-supplied relative path, verifying
+    it stays inside base_dir and points at an .h5 file. Returns the absolute
+    path. Raises ValueError on traversal, absolute paths, or a non-.h5 suffix.
+    """
+    raw = str(rel_path or "").strip()
+    if not raw:
+        raise ValueError("Empty file path.")
+    # Check absoluteness BEFORE stripping slashes — otherwise "/etc/passwd.h5"
+    # would be silently reinterpreted as a relative path inside the library.
+    if Path(raw).is_absolute():
+        raise ValueError(f"Absolute paths are not accepted: {rel_path!r}")
+    rel = Path(raw.strip("/"))
+    if not rel.parts or any(part == ".." for part in rel.parts):
+        raise ValueError(f"Invalid file path: {rel_path!r}")
+    if rel.suffix.lower() != ".h5":
+        raise ValueError(f"Not an HDF5 file: {rel_path!r}")
+    base_resolved = base_dir.resolve()
+    target = (base_dir / rel).resolve()
+    try:
+        target.relative_to(base_resolved)
+    except ValueError:
+        raise ValueError(f"Path escapes storage root: {rel_path!r}")
+    return base_dir / rel
+
+
+def list_library_files(output_dir: Path) -> list[dict]:
+    """
+    Walk output_dir recursively and describe every committed HDF5 — enough for
+    the Processed tab to render a list without opening each overview.
+
+    Unlike list_traces(), this returns ONE entry per file (not per sweep), and
+    it recurses into subdirectories.
+    """
+    entries: list[dict] = []
+    if not output_dir.exists():
+        return entries
+
+    for h5_path in sorted(output_dir.rglob("*.h5")):
+        if not h5_path.is_file():
+            continue
+        rel = h5_path.relative_to(output_dir)
+        subdir = str(rel.parent) if str(rel.parent) != "." else ""
+        try:
+            stat = h5_path.stat()
+            with h5py.File(h5_path, "r") as hf:
+                metadata_raw = str(hf.attrs.get("metadata", "") or "")
+                metadata = json.loads(metadata_raw) if metadata_raw else {}
+                entry = {
+                    "path": str(rel),
+                    "name": h5_path.name,
+                    "subdir": subdir,
+                    "size_bytes": int(stat.st_size),
+                    "modified": stat.st_mtime,
+                    "source_file": str(hf.attrs.get("source_file", h5_path.name)),
+                    "source_format": str(hf.attrs.get("source_format", "")),
+                    "protocol": str(hf.attrs.get("protocol", "")),
+                    "sampling_rate_hz": float(hf.attrs.get("sampling_rate_hz", 0.0)),
+                    "n_sweeps": int(hf.attrs.get("n_sweeps", 0)),
+                    "n_channels": int(hf.attrs.get("n_channels", 0)),
+                    "metadata": metadata if isinstance(metadata, dict) else {},
+                }
+        except Exception as exc:
+            logger.warning("Skipping unreadable HDF5 %s: %s", h5_path, exc)
+            continue
+        entries.append(entry)
+    return entries
+
+
+def read_h5_metadata(output_dir: Path, rel_path: str) -> dict:
+    """Return the free-form `metadata` attr of a committed file (empty if unset)."""
+    h5_path = _safe_rel_h5(output_dir, rel_path)
+    if not h5_path.exists():
+        raise FileNotFoundError(f"HDF5 not found: {rel_path}")
+    with h5py.File(h5_path, "r") as hf:
+        raw = str(hf.attrs.get("metadata", "") or "")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def update_h5_metadata(output_dir: Path, rel_path: str, metadata: dict) -> dict:
+    """
+    Overwrite the `metadata` attr of a committed file in place.
+
+    Blank/None values are dropped, so clearing a field in the UI removes the key.
+    Opened in "r+" mode — only the attribute is rewritten; the sweep datasets are
+    never touched.
+    """
+    h5_path = _safe_rel_h5(output_dir, rel_path)
+    if not h5_path.exists():
+        raise FileNotFoundError(f"HDF5 not found: {rel_path}")
+    if not isinstance(metadata, dict):
+        raise ValueError("metadata must be an object.")
+
+    clean = {
+        str(k): v for k, v in metadata.items()
+        if v is not None and not (isinstance(v, str) and not v.strip())
+    }
+    with h5py.File(h5_path, "r+") as hf:
+        if clean:
+            hf.attrs["metadata"] = json.dumps(clean)
+        elif "metadata" in hf.attrs:
+            del hf.attrs["metadata"]
+
+    logger.info("Updated metadata on %s (%d field(s))", rel_path, len(clean))
+    return clean
+
+
+def move_h5(output_dir: Path, rel_path: str,
+            new_filename: str | None = None,
+            new_subdirectory: str | None = None) -> Path:
+    """
+    Rename and/or move a committed file within output_dir. Returns the new path.
+
+    `new_subdirectory` of None keeps the current directory; "" moves the file to
+    the library root. Empty parent directories left behind are removed.
+    """
+    src = _safe_rel_h5(output_dir, rel_path)
+    if not src.exists():
+        raise FileNotFoundError(f"HDF5 not found: {rel_path}")
+
+    if new_filename and str(new_filename).strip():
+        name = Path(str(new_filename).strip()).name
+        if not name.lower().endswith(".h5"):
+            name = f"{name}.h5"
+    else:
+        name = src.name
+
+    if new_subdirectory is None:
+        target_dir = src.parent
+    else:
+        target_dir = _safe_subdir(output_dir, new_subdirectory)
+
+    dst = target_dir / name
+    if dst.resolve() == src.resolve():
+        return dst
+    if dst.exists():
+        raise ValueError(f"A file named {name!r} already exists at that location.")
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    src.rename(dst)
+
+    # Tidy up a directory the move just emptied (never the library root itself)
+    old_parent = src.parent
+    if old_parent.resolve() != output_dir.resolve():
+        try:
+            old_parent.rmdir()
+        except OSError:
+            pass  # not empty — fine
+
+    logger.info("Moved %s → %s", rel_path, dst.relative_to(output_dir))
+    return dst
+
+
+def delete_h5(output_dir: Path, rel_path: str) -> str:
+    """Delete one committed file from the library. Returns the path removed."""
+    h5_path = _safe_rel_h5(output_dir, rel_path)
+    if not h5_path.exists():
+        raise FileNotFoundError(f"HDF5 not found: {rel_path}")
+    h5_path.unlink()
+
+    parent = h5_path.parent
+    if parent.resolve() != output_dir.resolve():
+        try:
+            parent.rmdir()
+        except OSError:
+            pass
+
+    logger.info("Deleted %s from library", rel_path)
+    return str(rel_path)
+
+
+# --------------------------------------------------------------------------- #
+# Staging cleanup
+# --------------------------------------------------------------------------- #
+
+def discard_staged(staging_dir: Path, h5_filename: str,
+                   upload_dir: Path | None = None) -> dict:
+    """
+    Delete a staged HDF5 and — unlike a bare unlink — the raw upload it came
+    from. Without this the .abf in uploads/ is orphaned forever, since only a
+    successful commit used to clean it up.
+    """
+    name = Path(str(h5_filename)).name
+    staged = staging_dir / name
+
+    raw_upload_name = ""
+    if staged.exists():
+        try:
+            with h5py.File(staged, "r") as hf:
+                raw_upload_name = str(hf.attrs.get("source_file", "") or "")
+        except Exception as exc:
+            logger.warning("Could not read source_file from %s: %s", staged, exc)
+        staged.unlink(missing_ok=True)
+
+    removed_raw = None
+    if upload_dir is not None and raw_upload_name:
+        raw = upload_dir / Path(raw_upload_name).name
+        try:
+            if raw.exists():
+                raw.unlink()
+                removed_raw = raw.name
+        except OSError as exc:
+            logger.warning("Failed to remove raw upload %s: %s", raw, exc)
+
+    return {"discarded": name, "removed_upload": removed_raw}

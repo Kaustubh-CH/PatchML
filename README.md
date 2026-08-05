@@ -17,10 +17,26 @@ Then open **http://localhost:8000/**
 
 ## What happens
 
-1. **Upload** `.abf` or `.csv` recordings in the UI.
+The UI has two tabs.
+
+**Ingest** — everything before a recording is committed:
+
+1. **Upload** `.abf` or `.csv` recordings.
 2. Files are **preprocessed**: channels auto-detected, notch + low-pass filtered, converted to HDF5 `(sweeps, channels, samples)`, plus a per-cell overview (AP count, FI curve, rheobase, input resistance, etc.).
 3. **Review** each recording: overlay plot + per-sweep stats; discard bad sweeps.
 4. **Save** to commit only the kept sweeps to the library, or **Discard** to drop the file.
+
+Once saved, a recording leaves this tab entirely.
+
+**Processed** — the committed library. Lists every HDF5 under `processed/`
+**recursively**, grouped by subdirectory, with a filter box. Expanding a
+recording shows the voltage-trace overlay at the top, then an editable
+properties panel (metadata, filename, subdirectory) beside the read-only
+computed cell parameters, then the per-sweep list. From here you can also
+rename/move a recording between subdirectories, or delete it.
+
+Overviews are fetched lazily on expand, so the tab opens fast on a slow NAS
+mount no matter how large the library is.
 
 ## Where things are stored
 
@@ -30,7 +46,13 @@ On the NAS under `/mnt/benshalom-nas/patch_ML/`:
 |---|---|
 | `uploads/` | raw incoming files |
 | `staging/` | preprocessed, pending review |
-| `processed/` | final committed HDF5 library |
+| `processed/` | final committed HDF5 library (may contain subdirectories) |
+
+A raw upload is deleted as soon as its recording is committed **or** discarded,
+and when preprocessing fails — nothing in `uploads/` is meant to be long-lived.
+The header's **Clear staging & uploads** button empties `staging/` and
+`uploads/`; it never touches `processed/`. Library files are deleted one at a
+time from the Processed tab.
 
 Paths are configurable via the `UPLOAD_DIR` / `STAGING_DIR` / `OUTPUT_DIR` env vars in `docker-compose.yml`.
 
@@ -105,9 +127,26 @@ user discards bad sweeps, fills in metadata
 POST /staging/files/{h5}/commit  →  commit_staged_hdf5() rewrites kept sweeps
                                      into OUTPUT_DIR/<subdir>/<name>.h5,
                                      deletes the staged file + the raw upload
+
+Processed tab:
+GET  /processed/files           →  list_library_files() — recursive, attrs only
+GET  /processed/overview?path=  →  compute_cell_overview() (lazy, on expand)
+GET  /processed/trace?path=&sweep=
+PATCH /processed/metadata       →  rewrites the `metadata` attr in place
+POST  /processed/move           →  rename / move between subdirectories
+DELETE /processed?path=         →  delete one recording
 ```
 
-Staging vs library is why many routes appear twice (`/traces` and `/staging/traces`). Both call the same functions with a different directory — that's the whole difference.
+**How files are addressed.** Staging is flat, so a staged file is named by its
+bare filename in the URL path. The library is browsed recursively, so a
+committed file is named by its path *relative to* `OUTPUT_DIR`
+(`paula/2025_11/cell1.h5`), passed as a `path` **query parameter** — a path
+segment would mangle the slashes. Every such path goes through `_safe_rel_h5()`,
+which rejects traversal, absolute paths, and non-`.h5` suffixes.
+
+The older `/files` and `/traces/{id}/*` routes still exist for API compatibility
+but are **non-recursive**, so they do not see anything saved into a
+subdirectory. The UI no longer uses them.
 
 ### Dev loop
 
@@ -151,5 +190,6 @@ python3 tests/make_test_csv.py /tmp/test.csv   # 20 kHz, 0.5 s, one AP at 0.25 s
 - **Channels are detected from the data, not the labels.** `_detect_voltage_channel()` looks for a channel whose mean sits near −70 mV; `_detect_current_channel()` picks the one whose steady-state varies most across sweeps. ABF channel names in the wild are too unreliable to trust.
 - **Jobs live in memory.** `_jobs` is a plain dict — restart the container and the job list is empty. The HDF5 files on disk are the real state.
 - **Commit is destructive.** `commit_staged_hdf5()` deletes both the staged file and the original raw upload once it succeeds.
+- **The library listing is recursive; the legacy one is not.** `list_library_files()` uses `rglob`, `list_traces()` / `GET /files` use a flat `glob`. Anything new that touches the library should use the recursive path or it will silently miss files saved into subdirectories.
 - **`tests/test_gate1.sh` is stale.** It posts a single `file=` field and expects a top-level `job_id`, but `/upload` now takes a `files=` list and returns `{accepted, skipped}`. Fix it before trusting it as a smoke test.
 - **Subdirectory input is user-controlled** and sanitized by `_safe_subdir()`. Keep any new path-taking parameter behind it.

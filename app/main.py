@@ -3,15 +3,31 @@ PatchML Stage 1 — Web server for patch clamp data ingestion, preprocessing,
 and visualization.
 
 Endpoints:
-  GET  /                          — Browser UI
-  POST /upload                    — Upload one or more .abf / .csv files
-  GET  /jobs                      — List all jobs
-  GET  /jobs/{id}                 — Single job status
-  GET  /files                     — List processed HDF5 files
-  GET  /traces                    — List every sweep (trace) across processed files
-  GET  /traces/{id}/data          — Time + signal arrays for a single trace (downsampled)
-  GET  /traces/{id}/details       — Placeholder per-trace stats
-  GET  /health                    — Liveness probe
+  GET    /                        — Browser UI
+  POST   /upload                  — Upload one or more .abf / .csv files
+  GET    /jobs                    — List all jobs
+  GET    /jobs/{id}               — Single job status
+
+  Staging — uploads awaiting review, shown on the Ingest tab:
+  GET    /staging/files           — Staged HDF5 filenames
+  GET    /staging/files/{h5}/overview  — Cell overview for one staged recording
+  GET    /staging/traces/{id}/data     — Sweep arrays (downsampled)
+  POST   /staging/files/{h5}/commit    — Commit kept sweeps to the library
+  DELETE /staging/files/{h5}      — Discard a staged file + its raw upload
+  DELETE /traces                  — Reset the ingest workspace (staging + uploads)
+
+  Processed library — committed recordings, shown on the Processed tab.
+  Browsed recursively; files are addressed by `path` relative to OUTPUT_DIR:
+  GET    /processed/files         — Every committed HDF5, with metadata
+  GET    /processed/overview      — Cell overview for one library file
+  GET    /processed/trace         — Sweep arrays for one library file
+  PATCH  /processed/metadata      — Edit a library file's metadata attrs
+  POST   /processed/move          — Rename / move within the library
+  DELETE /processed               — Delete one library file
+
+  GET    /health                  — Liveness probe
+
+Legacy, non-recursive, kept for API compatibility: /files, /traces/{id}/*.
 """
 
 import logging
@@ -28,9 +44,15 @@ from app.preprocessing import (
     commit_staged_hdf5,
     compute_cell_overview,
     compute_trace_details,
+    delete_h5,
+    discard_staged,
+    list_library_files,
     list_traces,
+    load_sweep_arrays,
     load_trace_arrays,
+    move_h5,
     preprocess,
+    update_h5_metadata,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -74,6 +96,12 @@ def _run_preprocessing(job_id: str, raw_path: Path) -> None:
         job.status = JobStatus.failed
         job.error = str(exc)
         logger.exception("Job %s failed", job_id)
+        # Nothing will ever consume this upload — drop it rather than leaking
+        # a full-size .abf into uploads/ for every failed job.
+        try:
+            raw_path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Could not remove raw upload for failed job %s", job_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -272,33 +300,128 @@ async def get_config():
 
 @app.delete("/staging/files/{h5_filename}")
 async def staging_discard(h5_filename: str):
-    p = STAGING_DIR / h5_filename
-    p.unlink(missing_ok=True)
-    return {"discarded": h5_filename}
+    """Discard a staged recording — and the raw upload behind it."""
+    return discard_staged(STAGING_DIR, h5_filename, upload_dir=UPLOAD_DIR)
 
 
 @app.delete("/staging")
 async def staging_clear():
-    removed = []
-    for p in STAGING_DIR.glob("*.h5"):
-        p.unlink(missing_ok=True)
-        removed.append(p.name)
-    return {"removed": removed}
+    """Clear the staging workspace: every staged HDF5 plus its raw upload."""
+    removed, removed_uploads = [], []
+    for p in sorted(STAGING_DIR.glob("*.h5")):
+        result = discard_staged(STAGING_DIR, p.name, upload_dir=UPLOAD_DIR)
+        removed.append(result["discarded"])
+        if result["removed_upload"]:
+            removed_uploads.append(result["removed_upload"])
+    return {"removed": removed, "removed_uploads": removed_uploads}
 
 
 @app.delete("/traces")
-async def clear_traces():
-    """Remove every processed HDF5 in both staging and library."""
-    removed = []
-    for d in (OUTPUT_DIR, STAGING_DIR):
-        for p in d.glob("*.h5"):
-            try:
-                p.unlink()
-                removed.append(p.name)
-            except OSError as exc:
-                logger.warning("Failed to remove %s: %s", p, exc)
+async def clear_workspace():
+    """
+    Reset the ingest workspace: every staged HDF5, every raw upload, and the
+    in-memory job list.
+
+    Deliberately does NOT touch OUTPUT_DIR — the committed library is managed
+    per-file from the Processed tab. (It previously deleted top-level library
+    files too, which was both surprising for a button on the ingest page and
+    inconsistent, since it skipped anything saved into a subdirectory.)
+    """
+    removed, removed_uploads = [], []
+    for p in sorted(STAGING_DIR.glob("*.h5")):
+        result = discard_staged(STAGING_DIR, p.name, upload_dir=UPLOAD_DIR)
+        removed.append(result["discarded"])
+        if result["removed_upload"]:
+            removed_uploads.append(result["removed_upload"])
+
+    # Sweep up orphans: uploads whose staged file was already gone (failed or
+    # previously-discarded jobs from before this cleanup existed).
+    for p in sorted(UPLOAD_DIR.glob("*")):
+        if not p.is_file():
+            continue
+        try:
+            p.unlink()
+            removed_uploads.append(p.name)
+        except OSError as exc:
+            logger.warning("Failed to remove %s: %s", p, exc)
+
     _jobs.clear()
-    return {"removed": removed}
+    return {"removed": removed, "removed_uploads": removed_uploads}
+
+
+# --------------------------------------------------------------------------- #
+# Processed library — committed recordings, browsed recursively.
+# A file is addressed by its path relative to OUTPUT_DIR, passed as a `path`
+# query parameter (not a path segment, so subdirectory slashes stay literal).
+# --------------------------------------------------------------------------- #
+
+@app.get("/processed/files")
+async def processed_files():
+    return {"output_dir": str(OUTPUT_DIR), "files": list_library_files(OUTPUT_DIR)}
+
+
+@app.get("/processed/overview")
+async def processed_overview(path: str):
+    try:
+        return compute_cell_overview(OUTPUT_DIR, path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/processed/trace")
+async def processed_trace(path: str, sweep: int, channel: int = 0, max_points: int = 2000):
+    try:
+        return load_sweep_arrays(OUTPUT_DIR, path, sweep,
+                                 max_points=max_points, channel=channel)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.patch("/processed/metadata")
+async def processed_update_metadata(body: dict = Body(...)):
+    path = body.get("path")
+    metadata = body.get("metadata")
+    if not isinstance(metadata, dict):
+        raise HTTPException(status_code=422, detail="Body must include a 'metadata' object.")
+    try:
+        saved = update_h5_metadata(OUTPUT_DIR, path, metadata)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"path": path, "metadata": saved}
+
+
+@app.post("/processed/move")
+async def processed_move(body: dict = Body(...)):
+    """Rename and/or move a committed file. `subdirectory` omitted = stay put."""
+    path = body.get("path")
+    filename = body.get("filename")
+    subdirectory = body.get("subdirectory", None)
+    try:
+        dst = move_h5(OUTPUT_DIR, path,
+                      new_filename=filename,
+                      new_subdirectory=subdirectory)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"path": str(dst.relative_to(OUTPUT_DIR))}
+
+
+@app.delete("/processed")
+async def processed_delete(path: str):
+    try:
+        removed = delete_h5(OUTPUT_DIR, path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"deleted": removed}
 
 
 @app.get("/health")
